@@ -106,7 +106,13 @@ public sealed class Tray : IHostedService
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(autostart);
         menu.Items.Add(new ToolStripSeparator());
-        var quit = menu.Items.Add("", null, (_, _) => _life.StopApplication());
+        var quit = menu.Items.Add("");
+        quit.Click += (_, _) =>
+        {
+            quit.Enabled = false;
+            // USB cleanup can wait for adb. Keep the tray's message loop free while the host stops.
+            _ = Task.Run(_life.StopApplication);
+        };
         menu.Opening += (_, _) =>
         {
             var culture = UiCulture();
