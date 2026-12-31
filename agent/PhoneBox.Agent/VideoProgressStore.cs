@@ -319,7 +319,7 @@ public sealed class VideoProgressStore : IDisposable
             {
                 completed = true;
             }
-            else if (durMs >= MinVideoDurMs * 2 && posMs < durMs - FinishedTailMs)
+            else if (durMs >= 10_000)
             {
                 // Rewatching from earlier resets completed state.
                 if (posMs >= MinSavePosMs || (existing?.Completed == true && snap.Playing))

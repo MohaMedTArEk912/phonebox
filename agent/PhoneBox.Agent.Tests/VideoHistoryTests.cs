@@ -1,3 +1,4 @@
+using Xunit;
 using PhoneBox.Agent;
 
 namespace PhoneBox.Agent.Tests;
@@ -61,6 +62,10 @@ public sealed class VideoHistoryTests : IDisposable
 
         var item = Assert.Single(store.ListHistory());
         Assert.True(item.Completed);
+
+        store.Observe(null);
+        store.Observe(MakeVideo("VLC", "Short Clip.mp4", posMs: 5_000, durMs: 60_000));
+        Assert.False(Assert.Single(store.ListHistory()).Completed);
 
         store.Observe(null);
         var reopened = MakeVideo("VLC", "Short Clip.mp4", posMs: 1_000, durMs: 60_000, playing: true);
