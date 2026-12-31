@@ -242,10 +242,79 @@ async function pushStudioToAgent(fullState) {
   return res.ok;
 }
 
+let artRefreshNonce = 0;
+const spotifyArtByTrack = new Map();
+const spotifyArtPending = new Set();
+
+function trackArtKey(m) {
+  return `${String(m?.title || '').trim().toLowerCase()}|${String(m?.artist || '').trim().toLowerCase()}`;
+}
+
+function spotifyCoverFromTrack(track) {
+  const img = String(track?.image || '').trim();
+  if (!img) return '';
+  if (img.startsWith('cover?')) return `${API}/controls/spotify/panel/${img}`;
+  if (img.startsWith('https://i.scdn.co/')) return `${API}/controls/spotify/panel/cover?u=${encodeURIComponent(img)}`;
+  return '';
+}
+
+function rememberSpotifyArt(song, track) {
+  if (!song?.title || !track) return '';
+  if (!matchingTrack(song, track)) return '';
+  const url = spotifyCoverFromTrack(track);
+  if (!url) return '';
+  const key = trackArtKey(song);
+  if (spotifyArtByTrack.get(key) !== url) {
+    if (spotifyArtByTrack.size > 60) spotifyArtByTrack.clear();
+    spotifyArtByTrack.set(key, url);
+    window.dispatchEvent(new CustomEvent('phonebox-spotify-art', { detail: { key, url } }));
+  }
+  return url;
+}
+
+function ensureSpotifyArt(song, force = false) {
+  if (!song?.title) return;
+  const key = trackArtKey(song);
+  if (!force && spotifyArtByTrack.has(key)) return;
+  if (force) spotifyArtByTrack.delete(key);
+  if (spotifyArtPending.has(key)) return;
+  spotifyArtPending.add(key);
+  const snapshot = { ...song };
+  const tryFetch = async (attempt) => {
+    try {
+      const player = await api('/controls/spotify/panel/player', 'GET', 8000).catch(() => null);
+      let url = rememberSpotifyArt(snapshot, player?.track);
+      if (!url) {
+        const state = await api('/controls/spotify/state', 'GET', 8000).catch(() => null);
+        url = rememberSpotifyArt(snapshot, state?.current);
+      }
+      if (!url && attempt < 2 && trackArtKey(media) === key) {
+        setTimeout(() => tryFetch(attempt + 1), attempt === 0 ? 2200 : 5000);
+        return;
+      }
+    } finally {
+      if (attempt >= 2 || spotifyArtByTrack.has(key) || trackArtKey(media) !== key) {
+        spotifyArtPending.delete(key);
+      }
+    }
+  };
+  tryFetch(0);
+}
+
 function artUrlFor(m) {
-  if (!m?.hasArt && !m?.artRev && !m?.title) return '';
-  const tag = encodeURIComponent(String(m.artRev || `${m.app || ''}:${m.title || ''}:${m.artist || ''}`));
-  return `${API}/art?t=${tag}`;
+  if (!m?.hasArt && !m?.artId && !m?.artRev && !m?.title) return '';
+  const cachedSpotify = m?.title ? spotifyArtByTrack.get(trackArtKey(m)) : '';
+  if (cachedSpotify) {
+    return artRefreshNonce ? `${cachedSpotify}&_r=${artRefreshNonce}` : cachedSpotify;
+  }
+  const rev = m.artId ?? m.artRev;
+  const tag = encodeURIComponent(String(rev != null && rev !== '' ? rev : `${m.app || ''}:${m.title || ''}:${m.artist || ''}`));
+  return `${API}/art?t=${tag}${artRefreshNonce ? '&r=' + artRefreshNonce : ''}`;
+}
+
+function setCardBackdrop(card, src) {
+  if (!card) return;
+  card.style.setProperty('--card-img', src ? `url("${String(src).replace(/"/g, '\\"')}")` : 'none');
 }
 
 function makeWave() {
@@ -341,9 +410,11 @@ function matchingTrack(song, track) {
 async function findCanvas(song, current) {
   const player = await api('/controls/spotify/panel/player', 'GET', 12000).catch(() => null);
   if (!current()) return '';
+  rememberSpotifyArt(song, player?.track);
   let id = matchingTrack(song, player?.track);
   if (!id) {
     const state = await api('/controls/spotify/state', 'GET', 10000).catch(() => null);
+    rememberSpotifyArt(song, state?.current);
     id = matchingTrack(song, state?.current);
   }
   if (!id || !current()) return '';
@@ -357,7 +428,7 @@ async function findCanvas(song, current) {
     url.pathname.toLowerCase().endsWith('.mp4') ? url.href : '';
 }
 
-function videoLayer(parent, before, caption) {
+function videoLayer(parent, before, caption, onChange) {
   const mkVid = (cls) => {
     const v = document.createElement('video');
     v.className = 'ly-video ' + cls;
@@ -413,8 +484,16 @@ function videoLayer(parent, before, caption) {
   parent.insertBefore(sideR, before);
   for (const frame of stills) parent.insertBefore(frame, before);
   let key = '', generation = 0, enabled = false, triptych = false, visible = true, speed = 'medium', disposed = false;
-  let pending = false, failed = false, timer, retries = 0;
+  let pending = false, failed = false, timer, retries = 0, lastHasVideo = false;
   const note = text => { if (caption && caption.textContent !== text) caption.textContent = text; };
+  const hasVideo = () => enabled && !failed && video.classList.contains('ready');
+  const notifyChange = () => {
+    const now = hasVideo();
+    if (now !== lastHasVideo) {
+      lastHasVideo = now;
+      onChange?.();
+    }
+  };
   function clearSides() {
     for (const s of sides) {
       s.pause();
@@ -466,22 +545,26 @@ function videoLayer(parent, before, caption) {
     video.classList.remove('ready');
     if (video.hasAttribute('src')) { video.removeAttribute('src'); video.load(); }
     clearSides();
+    notifyChange();
   }
+  const RETRY_DELAYS = [3000, 8000, 18000];
   function fallback() {
     if (disposed || failed) return;
     failed = true;
     clearTimeout(timer);
-    if (retries < 2) {
+    if (retries < RETRY_DELAYS.length) {
+      const wait = RETRY_DELAYS[retries++];
       timer = setTimeout(() => {
         if (disposed) return;
         reset();
         sync();
-      }, ++retries * 15000);
+      }, wait);
     }
-    cover.hidden = !cover.hasAttribute('src');
+    cover.hidden = true;
     video.classList.remove('ready');
     clearSides();
-    note('Cover art');
+    note('Photo · 3 Side');
+    notifyChange();
   }
   function markReady() {
     if (!failed && video.hasAttribute('src')) {
@@ -491,6 +574,7 @@ function videoLayer(parent, before, caption) {
       cover.hidden = true;
       syncSides();
       note(media?.playing ? (triptych ? 'Canvas · 3 Side' : 'Spotify Canvas') : 'Canvas paused');
+      notifyChange();
     }
   }
   function tryPlay() {
@@ -525,16 +609,14 @@ function videoLayer(parent, before, caption) {
     const next = enabled && recording && speed !== 'off'
       ? JSON.stringify([recording.app, recording.title, recording.artist, recording.album]) : '';
     if (key !== next) { reset(); retries = 0; key = next; }
-    const art = enabled ? artUrlFor(recording) : '';
-    if (art && cover.getAttribute('src') !== art) cover.src = art;
-    cover.hidden = !art || video.classList.contains('ready');
-    if (!key) { clearSides(); note(speed === 'off' ? 'Motion off' : 'Cover art'); return; }
+    cover.hidden = true;
+    if (!key) { clearSides(); note(speed === 'off' ? 'Motion off' : 'Photo · 3 Side'); notifyChange(); return; }
     if (!visible || document.hidden) {
       video.pause();
       for (const s of sides) s.pause();
       return;
     }
-    if (failed) { note('Cover art'); return; }
+    if (failed) { note('Photo · 3 Side'); return; }
     if (pending) return;
     if (!video.hasAttribute('src')) {
       pending = true;
@@ -574,6 +656,13 @@ function videoLayer(parent, before, caption) {
   observer.observe(parent);
   document.addEventListener('visibilitychange', sync);
   return {
+    hasVideo,
+    refresh() {
+      retries = 0;
+      reset();
+      if (recording || media) ensureSpotifyArt(recording || media, true);
+      sync();
+    },
     update(st) {
       enabled = st.bg === 'video';
       triptych = st.canvasLayout === 'triptych';
@@ -581,6 +670,7 @@ function videoLayer(parent, before, caption) {
       if (enabled && !parent.hidden) visible = true;
       sync();
       syncSides();
+      notifyChange();
     },
     destroy() {
       disposed = true;
@@ -684,7 +774,8 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
   const pvScreen = h('div', 'lyc-pv-screen', pvAmb, pvBgFx.mesh, pvBgFx.spot, ...pvCards.map((x) => x.c), pvScrim, pvHeader, pvStateTag, pvBody, pvProgMini);
 
   const caption = h('span', 'lyc-video-caption');
-  const movie = videoLayer(pvScreen, pvScrim, caption);
+  let movie;
+  movie = videoLayer(pvScreen, pvScrim, caption, () => paintDraft());
   const pvStageSideImg = document.createElement('img'); pvStageSideImg.className = 'ly-side-img'; pvStageSideImg.alt = '';
   const pvStageSideTitle = h('div', 'ly-side-title', '');
   const pvStageSideArtist = h('div', 'ly-side-artist', '');
@@ -724,7 +815,10 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
   fsSyncVal.title = 'Current lyrics delay (click to reset to 0ms)';
   const fsSyncPlus = h('button', 'lyc-fs-btn', '+100ms');
   fsSyncPlus.type = 'button';
-  const fsHud = h('div', 'lyc-fs-hud', fsPrevBtn, fsPlayBtn, fsNextBtn, fsModeBtn, fsSyncMinus, fsSyncVal, fsSyncPlus);
+  const fsRefreshBtn = h('button', 'lyc-fs-btn', '↻');
+  fsRefreshBtn.type = 'button';
+  fsRefreshBtn.title = 'Refresh cover art & Spotify Canvas';
+  const fsHud = h('div', 'lyc-fs-hud', fsPrevBtn, fsPlayBtn, fsNextBtn, fsModeBtn, fsSyncMinus, fsSyncVal, fsSyncPlus, fsRefreshBtn);
   pvScreen.append(caption, stageWrap, viewerProgress.el, fsHud, expand);
 
   let viewer, viewerKey;
@@ -858,10 +952,28 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
     lockBtn.disabled = false;
   };
 
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.className = 'lyc-act';
+  refreshBtn.title = 'Refresh cover art & Spotify Canvas';
+  refreshBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg><span>Refresh</span>';
+  const doRefreshMedia = () => {
+    haptic();
+    artRefreshNonce++;
+    if (media?.title) spotifyArtByTrack.delete(trackArtKey(media));
+    ensureSpotifyArt(media, true);
+    movie.refresh();
+    lastArt = '';
+    paintMedia();
+    statusEl.textContent = 'Searching cover art & Canvas…';
+  };
+  refreshBtn.onclick = doRefreshMedia;
+  fsRefreshBtn.onclick = doRefreshMedia;
+
   const applyRow = h('div', 'lyc-apply-row', applyBtn, resetBtn);
   openAndroidBtn.title = 'Open on Android';
   lockBtn.title = 'Toggle Android navigation lock';
-  applyRow.append(openAndroidBtn, lockBtn);
+  applyRow.append(refreshBtn, openAndroidBtn, lockBtn);
   const previewCard = h('div', 'lyc-pv-wrap', pvScreen, applyRow, statusEl);
 
   const setDraft = (patch) => {
@@ -1585,7 +1697,8 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
     }
 
     // Update Live 16:9 Mini Screen Preview (and Fullscreen host!)
-    pvScreen.className = `lyc-pv-screen ${lookClasses(st)} pv-bg-${st.bg} pv-txt-${st.textStyle} pv-al-${st.align}${st.showSideArt ? ' pv-side-on' : ''}${st.canvasLayout === 'triptych' ? ' pv-canv-triptych' : ''}`;
+    const videoFallback3 = st.bg === 'video' && !movie.hasVideo();
+    pvScreen.className = `lyc-pv-screen ${lookClasses(st)} pv-bg-${st.bg} pv-txt-${st.textStyle} pv-al-${st.align}${st.showSideArt ? ' pv-side-on' : ''}${st.canvasLayout === 'triptych' ? ' pv-canv-triptych' : ''}${videoFallback3 ? ' pv-video-fallback-3' : ''}`;
     pvScreen.dataset.speed = st.speed;
     pvScreen.dataset.lySpeed = st.speed;
     paintLook(pvScreen, st);
@@ -1619,10 +1732,11 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
     } else {
       pvAmb.hidden = true;
     }
+    const showPvCards = st.bg === 'canvas' || videoFallback3;
     pvCards.forEach(({ c, im }, i) => {
       const src = st.photos[i] || coverUrl;
-      if (st.bg === 'canvas' && src) {
-        if (im.dataset.src !== src) { im.dataset.src = src; im.src = src; }
+      if (showPvCards && src) {
+        if (im.dataset.src !== src) { im.dataset.src = src; im.src = src; setCardBackdrop(c, src); }
         c.hidden = false;
       } else {
         c.hidden = true;
@@ -1693,6 +1807,7 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
   const paintMedia = () => {
     if (media?.title || !lastArt) trackTitle.textContent = media?.title || 'Nothing playing';
     trackArtist.textContent = media?.artist || (media?.app || (lastArt ? 'Stopped' : 'Play a song on your PC'));
+    if (media?.title) ensureSpotifyArt(media);
     const url = artUrlFor(media);
     if (url && url !== lastArt) {
       lastArt = url;
@@ -1705,6 +1820,9 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
     fsPlayBtn.innerHTML = playSvg;
     paintDraft();
   };
+
+  const onSpotifyArt = () => { lastArt = ''; paintMedia(); };
+  window.addEventListener('phonebox-spotify-art', onSpotifyArt);
 
   const onStudioEvent = (e) => {
     const incoming = normalizeStudio(e.detail || studioCache);
@@ -1732,7 +1850,7 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
         viewerProgress.paint(draft.showProgress);
       }
     },
-    destroy() { movie.destroy(); stopViewer(); picStudio.destroy(); window.removeEventListener('phonebox-lyrics-studio', onStudioEvent); },
+    destroy() { movie.destroy(); stopViewer(); picStudio.destroy(); window.removeEventListener('phonebox-lyrics-studio', onStudioEvent); window.removeEventListener('phonebox-spotify-art', onSpotifyArt); },
   };
 }
 
@@ -1759,7 +1877,8 @@ export function createAndroidLyricsStudio(box, ctx, createStandard, createBrat) 
   const scrim = h('div', 'ly-canv-scrim');
   const canvasLayer = h('div', 'ly-canvas-bg', ambImg, bgFx.mesh, bgFx.spot, ...photoImgs.map((p) => p.card), scrim);
   canvasLayer.hidden = true;
-  const movie = videoLayer(canvasLayer, scrim);
+  let movie;
+  movie = videoLayer(canvasLayer, scrim, null, () => syncTrackAndPhotos());
 
   const pillArt = document.createElement('img');
   pillArt.className = 'ly-tp-art'; pillArt.alt = '';
@@ -1822,11 +1941,13 @@ export function createAndroidLyricsStudio(box, ctx, createStandard, createBrat) 
     } else {
       ambImg.hidden = true;
     }
-    const show3 = st.bg === 'canvas';
+    const videoFallback3 = st.bg === 'video' && !movie.hasVideo();
+    box.classList.toggle('ly-video-fallback-3', videoFallback3);
+    const show3 = st.bg === 'canvas' || videoFallback3;
     photoImgs.forEach(({ card, img }, i) => {
       const src = st.photos[i] || coverUrl;
       if (show3 && src) {
-        if (img.dataset.src !== src) { img.dataset.src = src; img.src = src; }
+        if (img.dataset.src !== src) { img.dataset.src = src; img.src = src; setCardBackdrop(card, src); }
         card.hidden = false;
       } else {
         card.hidden = true;
@@ -1875,14 +1996,17 @@ export function createAndroidLyricsStudio(box, ctx, createStandard, createBrat) 
 
   const onStudioEvent = (e) => applyStudio(e.detail || studioCache);
   window.addEventListener('phonebox-lyrics-studio', onStudioEvent);
+  const onSpotifyArt = () => { lastArtKey = ''; syncTrackAndPhotos(); };
+  window.addEventListener('phonebox-spotify-art', onSpotifyArt);
 
   applyStudio(studioCache);
   if (!studioLoaded) fetchStudio().then((st) => applyStudio(st));
 
   return {
     update(kind) {
+      if (media?.title) ensureSpotifyArt(media);
       movie.update(studioCache);
-      const ak = `${media?.artRev || ''}|${media?.title || ''}|${media?.artist || ''}`;
+      const ak = `${media?.artId || media?.artRev || ''}|${media?.title || ''}|${media?.artist || ''}|${artRefreshNonce}`;
       if (ak !== lastArtKey) {
         lastArtKey = ak;
         syncTrackAndPhotos();
@@ -1896,6 +2020,7 @@ export function createAndroidLyricsStudio(box, ctx, createStandard, createBrat) 
       const pageEl = box.closest('.page');
       if (pageEl) pageEl.classList.remove('page-lyrics-full');
       window.removeEventListener('phonebox-lyrics-studio', onStudioEvent);
+      window.removeEventListener('phonebox-spotify-art', onSpotifyArt);
       if (inner?.destroy) inner.destroy();
       inner = null;
     },
