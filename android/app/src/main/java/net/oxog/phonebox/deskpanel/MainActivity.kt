@@ -452,7 +452,6 @@ class MainActivity : Activity(), SensorEventListener {
      */
     private fun standbyRegisterReceivers() {
         if (standbyPowerReceiver != null ||
-            standbyUsbReceiver != null ||
             standbyScreenReceiver != null) return
         val battery = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -463,13 +462,6 @@ class MainActivity : Activity(), SensorEventListener {
                 Log.i("PhoneBox", "power standby: USB charge -> $now")
                 standbyHandler.removeCallbacks(standbyTick)
                 standbyHandler.post(standbyTick)     // an edge is worth an immediate look, either way round
-            }
-        }
-        val usb = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                val up = intent?.getBooleanExtra("configured", false) == true ||
-                    intent?.getBooleanExtra("connected", false) == true
-                handleUsbLinkChange(up)
             }
         }
         val screen = object : BroadcastReceiver() {
@@ -485,7 +477,6 @@ class MainActivity : Activity(), SensorEventListener {
         }
         standbyScreenReceiver = screen
         standbyPowerReceiver = battery
-        standbyUsbReceiver = usb
         // SCREEN_OFF ends the agent's wake window (see onReceive above), so the receiver needs both actions.
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -493,14 +484,30 @@ class MainActivity : Activity(), SensorEventListener {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)
-            registerReceiver(usb, IntentFilter("android.hardware.usb.action.USB_STATE"), Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(screen, screenFilter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            registerReceiver(usb, IntentFilter("android.hardware.usb.action.USB_STATE"))
             registerReceiver(screen, screenFilter)
         }
         standbyPlugged = standbyPluggedFrom(registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
+    }
+
+    // Stream handoff follows the activity even when Power standby is disabled.
+    private fun registerUsbHandoff() {
+        val usb = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val up = intent?.getBooleanExtra("configured", false) == true ||
+                    intent?.getBooleanExtra("connected", false) == true
+                handleUsbLinkChange(up)
+            }
+        }
+        val filter = IntentFilter("android.hardware.usb.action.USB_STATE")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usb, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usb, filter)
+        }
+        standbyUsbReceiver = usb
         standbyUsbLink = standbyReadUsbLink()
         lastHandledUsbLink = standbyUsbLink
     }
@@ -532,7 +539,7 @@ class MainActivity : Activity(), SensorEventListener {
                 standbyHandler.postAtTime(probe, usbUpgradeToken, SystemClock.uptimeMillis() + delayMs)
             }
         }
-        if (fromPoll) return // The running tick schedules its own successor.
+        if (fromPoll || standbyMode == "off") return
         standbyHandler.removeCallbacks(standbyTick)
         standbyHandler.post(standbyTick)
     }
@@ -541,15 +548,11 @@ class MainActivity : Activity(), SensorEventListener {
         standbyPowerReceiver?.let {
             runCatching { unregisterReceiver(it) }
         }
-        standbyUsbReceiver?.let {
-            runCatching { unregisterReceiver(it) }
-        }
         standbyScreenReceiver?.let {
             runCatching { unregisterReceiver(it) }
         }
 
         standbyPowerReceiver = null
-        standbyUsbReceiver = null
         standbyScreenReceiver = null
     }
 
@@ -732,6 +735,9 @@ class MainActivity : Activity(), SensorEventListener {
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
             runOnUiThread { if (!destroyed) web.evaluateJavascript(js, null) }
         }
+
+        runCatching { registerUsbHandoff() }
+            .onFailure { Log.w("PhoneBox", "USB receiver unavailable; keeping Wi-Fi rotation", it) }
 
         runCatching {
             val cm = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
