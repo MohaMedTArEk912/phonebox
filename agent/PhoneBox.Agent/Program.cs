@@ -3172,8 +3172,9 @@ app.MapGet("/api/media", (HttpRequest req, MediaMonitor media, ControlDeck deck,
     return Results.Json(new { media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
 });
 
-app.MapGet("/api/media/video-search", async (string? q, int? season, int? episode, VideoMetadataService videoMeta, CancellationToken ct) =>
+app.MapGet("/api/media/video-search", async (string? q, int? season, int? episode, ConfigStore cfg, VideoMetadataService videoMeta, CancellationToken ct) =>
 {
+    if (!VideoProgressStore.MetadataAllowed(cfg.Get())) return Results.NotFound();
     var results = await videoMeta.SearchAsync(q ?? "", season, episode, ct);
     return Results.Json(new { ok = true, results });
 });
@@ -3199,13 +3200,13 @@ app.MapPost("/api/media/video-resume", async (bool? dismiss, MediaMonitor media,
     var resumeMs = shown.Video?.ResumePosMs ?? progress.PeekResumePosMs(shown);
     if (resumeMs is not > 0)
         return Results.BadRequest(new { ok = false, error = "No saved resume position." });
-    progress.DismissCurrent(shown);
     var ok = await deck.RunWithMediaFocusAsync(async _ =>
     {
         if (shown.CanSeek && shown.DurMs > 0)
             return await media.Control("seek", Math.Clamp(resumeMs.Value, 0L, shown.DurMs));
         return false;
     }, ct);
+    if (ok) progress.DismissCurrent(shown);
     StateSignal.Poke();
     return ok
         ? Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) })
@@ -3218,8 +3219,9 @@ app.MapGet("/api/media/video-history", (int? limit, VideoProgressStore progress)
     return Results.Json(new { ok = true, items });
 });
 
-app.MapPost("/api/media/video-open", (VideoOpenRequest body, VideoProgressStore progress, VideoLauncher launcher) =>
+app.MapPost("/api/media/video-open", (VideoOpenRequest body, ConfigStore cfg, VideoProgressStore progress, VideoLauncher launcher) =>
 {
+    if (!VideoProgressStore.OpenAllowed(cfg.Get())) return Results.NotFound();
     if (string.IsNullOrWhiteSpace(body.Key))
         return Results.BadRequest(new { ok = false, error = "Missing video key." });
     var entry = progress.GetByKey(body.Key);
@@ -3247,7 +3249,7 @@ app.MapPost("/api/media/video-history/delete", (VideoHistoryDeleteRequest body, 
     return Results.Json(new { ok = removed });
 });
 
-app.MapPost("/api/media/skip", async (int? deltaSec, MediaMonitor media, ControlDeck deck, VideoMetadataService videoMeta, CancellationToken ct) =>
+app.MapPost("/api/media/skip", async (int? deltaSec, ConfigStore cfg, MediaMonitor media, ControlDeck deck, VideoMetadataService videoMeta, CancellationToken ct) =>
 {
     var delta = Math.Clamp(deltaSec ?? 10, -300, 300);
     if (delta == 0) return Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
@@ -3264,6 +3266,7 @@ app.MapPost("/api/media/skip", async (int? deltaSec, MediaMonitor media, Control
             if (ok) return (Ok: true, Media: deck.EffectiveMedia(media.Snapshot()));
         }
         // Fallback: focus the active video player and send its skip keystroke.
+        if (!VideoProgressStore.ControlsAllowed(cfg.Get())) return (Ok: false, Media: shown);
         if (!deck.FocusMediaPlayer(shown)) return (Ok: false, Media: shown);
         var forward = delta > 0;
         var abs = Math.Abs(delta);
@@ -3282,8 +3285,9 @@ app.MapPost("/api/media/skip", async (int? deltaSec, MediaMonitor media, Control
         : Results.BadRequest(new { ok = false, media = videoMeta.Enrich(outcome.Media) });
 });
 
-app.MapPost("/api/media/video-action", (string? action, MediaMonitor media, ControlDeck deck) =>
+app.MapPost("/api/media/video-action", (string? action, ConfigStore cfg, MediaMonitor media, ControlDeck deck) =>
 {
+    if (!VideoProgressStore.ControlsAllowed(cfg.Get())) return Results.NotFound();
     var shown = deck.EffectiveMedia(media.Snapshot());
     if (shown is null || shown.ReadOnly) return Results.BadRequest(new { ok = false, error = "No active controllable player." });
     var act = (action ?? "").Trim().ToLowerInvariant();

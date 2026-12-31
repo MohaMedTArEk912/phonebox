@@ -29,11 +29,27 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
         if (uri.Scheme is not ("http" or "https")) return null;
 
         var posSec = (int)Math.Max(0, posMs / 1000);
-        if (posSec <= 0) return uri.AbsoluteUri;
-
         var host = uri.Host.ToLowerInvariant();
         var path = uri.AbsolutePath;
         var pathLower = path.ToLowerInvariant();
+
+        if (posSec <= 0)
+        {
+            if (host is "youtube.com" or "www.youtube.com" or "m.youtube.com" or "youtu.be")
+                return RemoveQueryParams(uri, ["t", "start"]);
+            if ((host == "twitch.tv" || host.EndsWith(".twitch.tv", StringComparison.Ordinal))
+                && pathLower.StartsWith("/videos/", StringComparison.Ordinal))
+                return RemoveQueryParams(uri, ["t"]);
+            if (host == "vimeo.com" || host.EndsWith(".vimeo.com", StringComparison.Ordinal))
+                return new UriBuilder(uri) { Fragment = "" }.Uri.AbsoluteUri;
+            if ((host == "dailymotion.com" || host.EndsWith(".dailymotion.com", StringComparison.Ordinal))
+                && pathLower.StartsWith("/video/", StringComparison.Ordinal))
+                return RemoveQueryParams(uri, ["start"]);
+            if ((host == "bilibili.com" || host.EndsWith(".bilibili.com", StringComparison.Ordinal))
+                && pathLower.StartsWith("/video/", StringComparison.Ordinal))
+                return RemoveQueryParams(uri, ["t"]);
+            return uri.AbsoluteUri;
+        }
 
         // YouTube (skip /shorts/).
         if (host is "youtube.com" or "www.youtube.com" or "m.youtube.com" or "youtu.be")
@@ -77,6 +93,25 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
         return uri.AbsoluteUri;
     }
 
+    private static string RemoveQueryParams(Uri uri, string[] removeKeys)
+    {
+        var rawQuery = uri.Query.TrimStart('?');
+        var parts = new List<string>();
+        if (rawQuery.Length > 0)
+        {
+            var removeSet = new HashSet<string>(removeKeys, StringComparer.OrdinalIgnoreCase);
+            foreach (var part in rawQuery.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = part.IndexOf('=');
+                var name = eq >= 0 ? Uri.UnescapeDataString(part[..eq]) : Uri.UnescapeDataString(part);
+                if (!removeSet.Contains(name))
+                    parts.Add(part);
+            }
+        }
+        var ub = new UriBuilder(uri) { Query = string.Join('&', parts) };
+        return ub.Uri.AbsoluteUri;
+    }
+
     private static string SetQueryParam(Uri uri, string[] removeKeys, string key, string value)
     {
         var rawQuery = uri.Query.TrimStart('?');
@@ -101,9 +136,9 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
     /// Builds player executable name and timestamped launch arguments for supported local video players.
     /// Rejects executable/script file extensions for safety.
     /// </summary>
-    public static (string ExeName, string Args)? BuildLocalPlayerArgs(string filePath, string? app, long posMs)
+    public static (string ExeName, string[] Args)? BuildLocalPlayerArgs(string filePath, string? app, long posMs)
     {
-        if (string.IsNullOrWhiteSpace(filePath) || IsBlockedFile(filePath)) return null;
+        if (string.IsNullOrWhiteSpace(filePath) || IsBlockedFile(filePath) || !VideoSourceResolver.HasVideoExtension(filePath)) return null;
         if (posMs < 1_000) return null;
 
         var clean = filePath.Trim().Trim('"');
@@ -113,11 +148,11 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
 
         return (app ?? "").Trim() switch
         {
-            "VLC" => ("vlc.exe", $"--start-time={posSec} \"{clean}\""),
-            "mpv" => ("mpv.exe", $"--start={posSec} \"{clean}\""),
-            "MPC-HC" => ("mpc-hc64.exe", $"\"{clean}\" /start {posMs}"),
-            "MPC-BE" => ("mpc-be64.exe", $"\"{clean}\" /start {posMs}"),
-            "PotPlayer" => ("PotPlayerMini64.exe", $"\"{clean}\" /seek={hhmmss}"),
+            "VLC" => ("vlc.exe", [$"--start-time={posSec}", clean]),
+            "mpv" => ("mpv.exe", [$"--start={posSec}", clean]),
+            "MPC-HC" => ("mpc-hc64.exe", [clean, "/start", posMs.ToString()]),
+            "MPC-BE" => ("mpc-be64.exe", [clean, "/start", posMs.ToString()]),
+            "PotPlayer" => ("PotPlayerMini64.exe", [clean, $"/seek={hhmmss}"]),
             _ => null,
         };
     }
@@ -145,8 +180,7 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             if (targetUrl is null)
                 return new LaunchResult(false, Error: "Invalid or unsupported URL.");
 
-            if (targetPosMs >= 5_000)
-                progress.ArmAutoSeek(entry.Key, entry.Title, targetPosMs);
+            var token = targetPosMs >= 5_000 ? progress.ArmAutoSeek(entry.Key, entry.Title, targetPosMs) : 0;
 
             try
             {
@@ -155,19 +189,19 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             }
             catch (Exception ex)
             {
+                progress.ClearAutoSeek(token);
                 log?.LogWarning("video-open url failed: {Msg}", ex.Message);
                 return new LaunchResult(false, Error: ex.Message);
             }
         }
 
         // Local file launch.
-        if (IsBlockedFile(raw))
-            return new LaunchResult(false, Error: "Refusing to launch executable file type.");
+        if (IsBlockedFile(raw) || !VideoSourceResolver.HasVideoExtension(raw))
+            return new LaunchResult(false, Error: "Refusing to launch non-video or executable file type.");
         if (!File.Exists(raw))
             return new LaunchResult(false, Error: "File no longer exists on disk.");
 
-        if (targetPosMs >= 5_000)
-            progress.ArmAutoSeek(entry.Key, entry.Title, targetPosMs);
+        var fileToken = targetPosMs >= 5_000 ? progress.ArmAutoSeek(entry.Key, entry.Title, targetPosMs) : 0;
 
 #if WINDOWS
         var spec = BuildLocalPlayerArgs(raw, entry.App, targetPosMs);
@@ -178,7 +212,9 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             {
                 try
                 {
-                    Process.Start(new ProcessStartInfo(exePath, s.Args) { UseShellExecute = true });
+                    var psi = new ProcessStartInfo(exePath) { UseShellExecute = false };
+                    foreach (var a in s.Args) psi.ArgumentList.Add(a);
+                    Process.Start(psi);
                     return new LaunchResult(true, Target: raw, PosMs: targetPosMs, Method: s.ExeName);
                 }
                 catch (Exception ex)
@@ -196,6 +232,7 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
         }
         catch (Exception ex)
         {
+            progress.ClearAutoSeek(fileToken);
             log?.LogWarning("video-open file failed: {Msg}", ex.Message);
             return new LaunchResult(false, Error: ex.Message);
         }

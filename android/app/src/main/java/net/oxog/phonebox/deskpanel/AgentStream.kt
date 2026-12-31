@@ -139,16 +139,25 @@ class AgentStream(
                     reply.body.close()
                     throw java.io.IOException("HTTP ${reply.code}")
                 }
+                var reconnect = false
                 val attached = synchronized(gate) {
                     if (!alive()) false
-                    else {
+                    else if (forceReconnect) {
+                        forceReconnect = false
+                        reconnect = true
+                        false
+                    } else {
                         body = reply.body
                         current = body
                         opened = true
                         true
                     }
                 }
-                if (!attached) { reply.body.close(); break }
+                if (!attached) {
+                    reply.body.close()
+                    if (reconnect) { failures = 0; continue }
+                    break
+                }
                 reply.body.bufferedReader(Charsets.UTF_8).use { r ->
                     if (!alive()) return@use
                     dispatch(gen, "open", "{\"route\":\"${route.name.lowercase()}\"}")

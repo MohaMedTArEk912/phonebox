@@ -228,6 +228,15 @@ public sealed partial class VideoSourceResolver
         var a = NormalizeForMatch(windowOrFileTitle);
         var b = NormalizeForMatch(mediaTitle);
         if (a.Length < 2 || b.Length < 2) return false;
+
+        // Reject conflicting episode or season numbers before fuzzy/substring matching.
+        var parsedA = VideoDetector.Normalize(windowOrFileTitle);
+        var parsedB = VideoDetector.Normalize(mediaTitle);
+        if (parsedA.Season is not null && parsedB.Season is not null && parsedA.Season != parsedB.Season)
+            return false;
+        if (parsedA.Episode is not null && parsedB.Episode is not null && parsedA.Episode != parsedB.Episode)
+            return false;
+
         if (a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal))
             return true;
 
@@ -284,7 +293,7 @@ public sealed partial class VideoSourceResolver
                 return c;
         }
 
-        return candidates.Count == 1 ? candidates[0] : null;
+        return string.IsNullOrWhiteSpace(mediaTitle) && candidates.Count == 1 ? candidates[0] : null;
     }
 
     private static List<string> SplitCommandLine(string cmdLine)

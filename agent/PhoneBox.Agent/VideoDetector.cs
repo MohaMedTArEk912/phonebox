@@ -73,9 +73,14 @@ public static partial class VideoDetector
         if (MusicApps.Contains(app) || IsMusicSourceId(sourceId))
             return (hasVideoExt && hasEpisode) ? "video" : "music";
 
-        // 2. Dedicated video apps (except when VLC/mpv plays a local audio file).
+        // 2. Dedicated video apps (except when VLC/mpv plays a local audio file or reports explicit music playbackType).
         if (VideoApps.Contains(app) || IsVideoSourceId(sourceId) || notMusic)
-            return (hasAudioExt && !hasVideoExt && !hasEpisode) ? "music" : "video";
+        {
+            if (hasAudioExt && !hasVideoExt && !hasEpisode) return "music";
+            if (string.Equals(playbackTypeHint, "music", StringComparison.OrdinalIgnoreCase) && !hasVideoExt && !hasEpisode && !hasReleaseTags)
+                return "music";
+            return "video";
+        }
 
         // 3. Strong title/filename video signals (covers browsers & generic Media Player).
         if (hasVideoExt || hasEpisode || hasReleaseTags || hasSiteSuffix)
@@ -161,6 +166,7 @@ public static partial class VideoDetector
             if (int.TryParse(leadingEpMatch.Groups["e"].Value, out var le) && le is >= 0 and <= 2000) episode = le;
             episodeHint = CleanFragment(leadingEpMatch.Groups["rest"].Value);
             work = altShow;
+            cutIndex = work.Length;
         }
 
         // Detect season & episode tokens in title.
