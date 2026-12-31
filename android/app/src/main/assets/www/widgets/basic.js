@@ -474,7 +474,10 @@ W.media = {
     counter.type = 'button';
     counter.setAttribute('aria-label', t('w.upNext'));
     counter.style.cssText = 'margin-left:6px;opacity:.7;font-weight:600;cursor:pointer;padding:0 4px;background:none;border:0;color:inherit;font:inherit';
-    appRow.append(counter);
+    const videoMode = o.videoMode !== false;
+    const videoPill = h('span', 'm-video-pill', tp('VIDEO'));
+    videoPill.hidden = true;
+    appRow.append(videoPill, counter);
     // the card follows the finger, slides out on release and the next player's card slides in from the other side
     const EASE = 'cubic-bezier(.22,.8,.3,1)';
     const setTop = (x, alpha, ms) => {
@@ -815,9 +818,15 @@ W.media = {
     });
     // optional skip buttons (#945): the bar's arrow-key steps as tap targets, clamped to the track
     let skipBtns = [];
-    if (o.skipButtons === true) {
-      const row = h('div', 'm-skips');
-      for (const sec of [-30, -10, 10, 30]) {
+    let videoSkips = null;
+    if (o.skipButtons === true || videoMode) {
+      const secs = o.skipButtons === true ? [-30, -10, 10, 30] : [-10, 10];
+      const row = h('div', o.skipButtons === true ? 'm-skips' : 'm-skips m-video-skips');
+      if (o.skipButtons !== true) {
+        row.hidden = true;
+        videoSkips = row;
+      }
+      for (const sec of secs) {
         const label = `${sec > 0 ? '+' : '−'}${Math.abs(sec)}s`;
         const b = h('button', 'm-skip', label);
         b.type = 'button';
@@ -962,6 +971,11 @@ W.media = {
         renderPhonePlayers(sw, m);
         const canOpenArt = !!(m?.phone && m.pkg) || ((source === 'phone' || sw.swapPhone) && phoneMediaPlayers().some((p) => p.selected));
         artWrap.classList.toggle('art-openable', canOpenArt);
+        const isVideo = videoMode && !!(m && !m.idle && m.mediaKind === 'video' && !m.phone);
+        box.classList.toggle('is-video', isVideo);
+        artWrap.classList.toggle('is-video-frame', isVideo);
+        videoPill.hidden = !isVideo;
+        if (videoSkips) videoSkips.hidden = !isVideo;
         if (!m) {
           endScrub(false);
           box.classList.remove('playing');

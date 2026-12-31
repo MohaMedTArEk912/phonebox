@@ -5076,3 +5076,10 @@ body.controls-top #minBtn { bottom: auto; top: max(28px, calc(env(safe-area-inse
 .md blockquote { padding-inline-start: 8px; border-inline-start: 2px solid var(--line); color: var(--muted); }
 .md table { display: block; overflow-x: auto; border-collapse: collapse; margin: 0 0 6px; }
 .md th, .md td { border: 1px solid var(--line); padding: 3px 6px; text-align: start; }
+
+/* Now playing video mode (badge, 16:9 frame, ±10s skip row) */
+.m-video-pill { display: inline-flex; align-items: center; padding: 1px 6px; margin-inline-start: 4px; border-radius: 999px; background: rgba(var(--ambient), .18); color: rgb(var(--ambient)); font-size: .88em; font-weight: 700; letter-spacing: .06em; line-height: 1.35; flex: 0 0 auto; }
+.m-video-pill[hidden] { display: none; }
+.w-media.is-video .art-wrap.is-video-frame { aspect-ratio: 16 / 9; }
+.w-media.is-video .art-wrap.is-video-frame img { object-fit: cover; }
+.m-video-skips[hidden] { display: none; }
