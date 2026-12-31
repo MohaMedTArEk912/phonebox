@@ -644,6 +644,21 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         }
     }
 
+    /** Probes whether the USB adb-reverse tunnel is currently reachable and accepting connections. */
+    internal fun isUsbReady(): Boolean {
+        val pin = UsbKey.pin(context) ?: return false
+        return when (UsbProbe.check(usbFactoryFor(pin), "127.0.0.1", USB_PORT)) {
+            UsbProbe.Result.REACHABLE -> { usbHealth.ok(); true }
+            UsbProbe.Result.STALLED -> { usbHealth.down(); false }
+            UsbProbe.Result.REFUSED -> false
+        }
+    }
+
+    /** Marks the USB tunnel down right after unplugging so the next request fails over to Wi-Fi immediately. */
+    internal fun markUsbDisconnected() {
+        usbHealth.down()
+    }
+
     private fun usbFactoryFor(pin: String): SSLSocketFactory =
         usbFactory?.takeIf { it.first == pin }?.second ?: pinnedFactory(pin).also { usbFactory = pin to it }
 
