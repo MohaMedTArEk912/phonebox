@@ -719,9 +719,12 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
   fsNextBtn.className = 'lyc-fs-btn';
   const fsSyncMinus = h('button', 'lyc-fs-btn', '-100ms');
   fsSyncMinus.type = 'button';
+  const fsSyncVal = h('button', 'lyc-fs-btn lyc-fs-sync', '0ms');
+  fsSyncVal.type = 'button';
+  fsSyncVal.title = 'Current lyrics delay (click to reset to 0ms)';
   const fsSyncPlus = h('button', 'lyc-fs-btn', '+100ms');
   fsSyncPlus.type = 'button';
-  const fsHud = h('div', 'lyc-fs-hud', fsPrevBtn, fsPlayBtn, fsNextBtn, fsModeBtn, fsSyncMinus, fsSyncPlus);
+  const fsHud = h('div', 'lyc-fs-hud', fsPrevBtn, fsPlayBtn, fsNextBtn, fsModeBtn, fsSyncMinus, fsSyncVal, fsSyncPlus);
   pvScreen.append(caption, stageWrap, viewerProgress.el, fsHud, expand);
 
   let viewer, viewerKey;
@@ -877,6 +880,10 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
   fsSyncMinus.onclick = () => {
     haptic();
     setDraft({ offsetMs: Math.max(-3000, (draft.offsetMs || 0) - 100) });
+  };
+  fsSyncVal.onclick = () => {
+    haptic();
+    if (draft.offsetMs) setDraft({ offsetMs: 0 });
   };
   fsSyncPlus.onclick = () => {
     haptic();
@@ -1558,6 +1565,8 @@ export function createPwaLyricsController(box, ctx, createStandard, createBrat) 
     blurRange.value = String(st.bgBlur); blurVal.textContent = `${st.bgBlur}%`; syncRangeFill(blurRange);
     sizeRange.value = String(st.fontScale); sizeVal.textContent = `${st.fontScale}%`; syncRangeFill(sizeRange);
     offVal.textContent = `${st.offsetMs > 0 ? '+' : ''}${st.offsetMs} ms`;
+    fsSyncVal.textContent = `${st.offsetMs > 0 ? '+' : ''}${st.offsetMs}ms`;
+    fsSyncVal.classList.toggle('on', Boolean(st.offsetMs));
     canvasBox.classList.toggle('active', st.bg === 'canvas' || st.bg === 'video');
     bgColorsRow.classList.toggle('active', ['mesh', 'gradient', 'spotlight'].includes(st.bg));
 

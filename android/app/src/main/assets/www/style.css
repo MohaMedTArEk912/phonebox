@@ -6257,6 +6257,8 @@ body.page-locked:not(.page-locked-peek) #lockPeekZone { display:block; }
 .lyc-fs-btn { min-height:30px; padding:0 9px; border-radius:999px; border:0; background:rgba(255,255,255,.08); color:#ffffff; font:700 11px Manrope,system-ui,sans-serif; display:inline-flex; align-items:center; justify-content:center; gap:4px; cursor:pointer; white-space:nowrap; }
 .lyc-fs-btn:hover { background:rgba(255,255,255,.2); }
 .lyc-fs-mode { background:rgba(var(--ly-accent-rgb, 255,255,255), .22); color:var(--ly-accent, #ffffff); border:1px solid rgba(var(--ly-accent-rgb, 255,255,255), .4); }
+.lyc-fs-sync { font-variant-numeric:tabular-nums; min-width:52px; background:rgba(255,255,255,.04); color:rgba(255,255,255,.85); border:1px solid rgba(255,255,255,.14); }
+.lyc-fs-sync.on { background:rgba(var(--ly-accent-rgb, 255,255,255), .22); color:var(--ly-accent, #ffffff); border-color:rgba(var(--ly-accent-rgb, 255,255,255), .45); }
 
 /* Controller: Category Bar, Save/Share Row, Engine & Backdrop Previews, Style Lab */
 .lyc-cat-bar { display:flex; gap:5px; overflow-x:auto; scrollbar-width:none; padding:1px 0; }
