@@ -298,6 +298,8 @@ public sealed class MediaMonitor : BackgroundService
                 if (!_readFailed || !counts) { _shown = null; Art = null; _macArtKey = ""; _macArtEncoded = ""; _macPositionKey = ""; _artUrl = ""; _artRetryAt = 0; _artBackoff = 0; }
                 return;
             }
+            var kind = VideoDetector.Classify(snap.App, snap.SourceId, snap.Title, snap.Artist, snap.Album, snap.DurMs, null);
+            snap = snap with { MediaKind = kind, NotMusic = kind == "video" };
             if (_macSystemMedia)
             {
                 _shown = new(snap with { ArtId = Art is null ? 0 : _artId, SampledAt = sampledAt }, null, Art, MacSystem: true);
