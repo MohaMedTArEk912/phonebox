@@ -30,6 +30,33 @@ public sealed class VideoDetectorTests
     [InlineData("Chrome", "Concert", 780000, "music", "music")]
     [InlineData("Media Player", "Concert", 780000, null, "video")]
     [InlineData("Chrome", "Film.1080p", 180000, "music", "video")]
+    [InlineData("Chromium", "Film", 5400000, null, "video")]
+    [InlineData("Browser", "Film", 5400000, null, "video")]
+    [InlineData("Safari", "Film", 5400000, null, "video")]
+    [InlineData("VLC", "Song", 180000, "music", "music")]
+    [InlineData("VLC", "Movie", 5400000, "video", "video")]
     public void ClassifiesPlayback(string app, string title, long duration, string? hint, string expected) =>
         Assert.Equal(expected, VideoDetector.Classify(app, null, title, "", "", duration, hint));
+
+    [Theory]
+    [InlineData("file:///home/user/music/track.flac", "music")]
+    [InlineData("file:///home/user/videos/movie.mkv", "video")]
+    [InlineData("https://example.com/stream?id=1", null)]
+    public void InfersPlaybackTypeFromMprisUrl(string url, string? expected) =>
+        Assert.Equal(expected, MediaMonitor.PlaybackTypeHintFromUrl(url));
+
+    [Fact]
+    public void ClassifiesKdeBrowserIntegrationByRecoveredSourceId() =>
+        Assert.Equal("video", VideoDetector.Classify("Browser", "firefox", "Film", "", "", 5400000, null));
+
+    [Theory]
+    [InlineData("Show S٠١E٠٢", 1, 2)]
+    [InlineData("مسلسل الحلقة ١٢", null, 12)]
+    [InlineData("مسلسل الموسم ٢ الحلقة ١٢", 2, 12)]
+    public void ParsesUnicodeDecimalDigitsWithoutThrowing(string input, int? expectedSeason, int expectedEpisode)
+    {
+        var parsed = VideoDetector.Normalize(input);
+        Assert.Equal(expectedSeason, parsed.Season);
+        Assert.Equal(expectedEpisode, parsed.Episode);
+    }
 }
