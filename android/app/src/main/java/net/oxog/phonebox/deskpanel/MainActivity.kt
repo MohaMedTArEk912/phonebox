@@ -1250,10 +1250,15 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val query = req.url.encodedQuery?.let { "?$it" } ?: ""
         val wait = req.requestHeaders.entries.firstOrNull { it.key.equals(TIMEOUT_HEADER, ignoreCase = true) }?.value
-        // WebResourceRequest does not expose POST bodies. Only this bundled widget uses
-        // the encoded JSON header, and only the Spotify adapter can receive it.
-        val payload = if (req.method == "POST" && path.startsWith("/api/controls/spotify/panel/"))
-            req.requestHeaders.entries.firstOrNull { it.key.equals("X-Spotify-Body", true) }?.value else null
+        // WebResourceRequest does not expose POST bodies. Only these bundled widgets use
+        // encoded JSON headers, scoped to the Spotify adapter and video history endpoints.
+        val payload = if (req.method == "POST") when {
+            path.startsWith("/api/controls/spotify/panel/") ->
+                req.requestHeaders.entries.firstOrNull { it.key.equals("X-Spotify-Body", true) }?.value
+            path in setOf("/api/media/video-open", "/api/media/video-history/delete", "/api/media/video-select") ->
+                req.requestHeaders.entries.firstOrNull { it.key.equals("X-PhoneBox-Body", true) }?.value
+            else -> null
+        } else null
         val r = if (payload != null) {
             if (payload.length > 16384) return FORBIDDEN()
             link.request("POST", path + query, android.net.Uri.decode(payload).toByteArray(), "application/json", 30000)

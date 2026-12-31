@@ -32,13 +32,19 @@ function switchToMusicLyrics() {
 async function postJson(path, body, timeout = 15_000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
+  const json = JSON.stringify(body);
   try {
     const r = await fetch(API + path, {
       method: 'POST',
       signal: ctl.signal,
       cache: 'no-store',
-      headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json', 'X-PhoneBox-Timeout': String(timeout) },
-      body: JSON.stringify(body),
+      headers: {
+        ...PANEL_HEADERS,
+        'Content-Type': 'application/json',
+        'X-PhoneBox-Timeout': String(timeout),
+        'X-PhoneBox-Body': encodeURIComponent(json),
+      },
+      body: json,
     });
     if (!r.ok) {
       if (BROWSER && r.status === 403) toast('View-only browser cannot change this');

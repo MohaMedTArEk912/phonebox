@@ -1457,13 +1457,24 @@ var canvasClient = new HttpClient(new HttpClientHandler
 canvasClient.DefaultRequestHeaders.UserAgent.ParseAdd("PhoneBox/1.0 (+https://github.com/ersinkoc/phonebox)");
 canvasClient.DefaultRequestHeaders.Accept.ParseAdd("application/json");
 app.Lifetime.ApplicationStopped.Register(canvasClient.Dispose);
+var canvasApiTemplate = "https://spotify-canva.vercel.app/api/canvas?trackId=";
+if (Environment.GetEnvironmentVariable("PHONEBOX_CANVAS_API_URL")?.Trim() is { Length: > 0 } customCanvasUrl &&
+    Uri.TryCreate(customCanvasUrl.Replace("{id}", "0000000000000000000000"), UriKind.Absolute, out var customCanvasUri) &&
+    (customCanvasUri.Scheme == "https" ||
+     (customCanvasUri.Scheme == "http" && customCanvasUri.Host is "127.0.0.1" or "localhost")))
+{
+    canvasApiTemplate = customCanvasUrl;
+}
 app.MapGet("/api/lyrics-studio/canvas/{id}", async (string id, HttpResponse response, CancellationToken ct) =>
 {
     response.Headers.CacheControl = "no-store";
     if (id.Length != 22 || !id.All(char.IsAsciiLetterOrDigit)) return Results.BadRequest();
     try
     {
-        using var reply = await canvasClient.GetAsync("https://spotify-canva.vercel.app/api/canvas?trackId=" + id, ct);
+        var canvasRequestUrl = canvasApiTemplate.Contains("{id}", StringComparison.Ordinal)
+            ? canvasApiTemplate.Replace("{id}", id)
+            : canvasApiTemplate + id;
+        using var reply = await canvasClient.GetAsync(canvasRequestUrl, ct);
         if (!reply.IsSuccessStatusCode)
             return Results.Json(new { id, url = "", reason = "provider-" + (int)reply.StatusCode });
         using var doc = JsonDocument.Parse(await reply.Content.ReadAsByteArrayAsync(ct));
