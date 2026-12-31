@@ -298,7 +298,7 @@ public sealed class MediaMonitor : BackgroundService
                 if (!_readFailed || !counts) { _shown = null; Art = null; _macArtKey = ""; _macArtEncoded = ""; _macPositionKey = ""; _artUrl = ""; _artRetryAt = 0; _artBackoff = 0; }
                 return;
             }
-            var kind = VideoDetector.Classify(snap.App, snap.SourceId, snap.Title, snap.Artist, snap.Album, snap.DurMs, null);
+            var kind = VideoDetector.Classify(snap.App, snap.SourceId, snap.Title, snap.Artist, snap.Album, snap.DurMs, snap.PlaybackTypeHint);
             snap = snap with { MediaKind = kind, NotMusic = kind == "video" };
             if (_macSystemMedia)
             {
@@ -382,11 +382,29 @@ public sealed class MediaMonitor : BackgroundService
         {
             // which browser it is comes from every player's lines, the ignored ones too
             SourceId = LinuxSourceId(f, result.Output, statusLines, ignoredPlayers, ProcessComm),
+            PlaybackTypeHint = PlaybackTypeHintFromUrl(f.Length > 10 ? f[10] : null),
         }, f[7]);
     }
 
+    internal static string? PlaybackTypeHintFromUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var path = url.Trim();
+        if (Uri.TryCreate(path, UriKind.Absolute, out var uri))
+            path = uri.AbsolutePath;
+        else
+        {
+            var cut = path.IndexOfAny(['?', '#']);
+            if (cut >= 0) path = path[..cut];
+        }
+        try { path = Uri.UnescapeDataString(path); } catch { }
+        if (VideoDetector.HasAudioExtension(path)) return "music";
+        if (VideoDetector.HasVideoExtension(path)) return "video";
+        return null;
+    }
+
     private const string PlayerctlFormat =
-        "{{playerInstance}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}\t{{playerName}}\t{{kde:pid}}";
+        "{{playerInstance}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}\t{{playerName}}\t{{kde:pid}}\t{{xesam:url}}";
     private const string PlayerctlStatusFormat = "{{playerInstance}}\t{{status}}";
 
     /// <summary>

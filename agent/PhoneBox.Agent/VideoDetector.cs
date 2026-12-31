@@ -35,8 +35,11 @@ public static partial class VideoDetector
 
     private static readonly HashSet<string> BrowserApps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Chrome", "Edge", "Firefox", "Zen", "Brave", "Opera", "Vivaldi", "YouTube", "Media Player",
+        "Chrome", "Chromium", "Edge", "Firefox", "Zen", "Brave", "Opera", "Vivaldi", "Safari", "Browser", "YouTube", "Media Player",
     };
+
+    internal static bool HasAudioExtension(string text) => !string.IsNullOrWhiteSpace(text) && AudioExtRx().IsMatch(text);
+    internal static bool HasVideoExtension(string text) => !string.IsNullOrWhiteSpace(text) && VideoExtRx().IsMatch(text);
 
     private static readonly HashSet<string> UpperAcronyms = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -101,7 +104,7 @@ public static partial class VideoDetector
             return "music";
 
         // 6. Browser / Media Player long-form heuristic.
-        if (BrowserApps.Contains(app) && durMs >= 12 * 60_000 && string.IsNullOrWhiteSpace(album))
+        if ((BrowserApps.Contains(app) || IsBrowserSourceId(sourceId)) && durMs >= 12 * 60_000 && string.IsNullOrWhiteSpace(album))
             return "video";
 
         return "music";
@@ -121,6 +124,12 @@ public static partial class VideoDetector
         if (string.IsNullOrWhiteSpace(id)) return false;
         return VideoSourceRx().IsMatch(id);
     }
+
+    private static bool IsBrowserSourceId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && BrowserSourceRx().IsMatch(id);
+
+    [GeneratedRegex(@"(?<![a-z0-9])(?:chrome|chromium|firefox|edge|msedge|brave|vivaldi|opera|safari|zen)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BrowserSourceRx();
 
     // Match player identities at token boundaries, never inside a random browser app-ID hash.
     [GeneratedRegex(@"(?<![a-z0-9])(?:zunevideo|video\.ui|mpv|mpc-hc|mpc-be|potplayer(?:mini(?:64)?)?|stremio|jellyfin|plex|netflix|disney(?:plus)?|primevideo|amazonvideo|crunchyroll|infuse|iina|kmplayer|gomplayer|vlc)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -271,56 +280,84 @@ public static partial class VideoDetector
         return null;
     }
 
+    private static bool TryParseDigits(string raw, out int value)
+    {
+        // Convert Unicode decimal digits (e.g. Arabic-Indic ٠-٩) to ASCII digits without throwing.
+        value = 0;
+        if (string.IsNullOrEmpty(raw)) return false;
+        long acc = 0;
+        foreach (var ch in raw)
+        {
+            var digit = CharUnicodeInfo.GetDecimalDigitValue(ch);
+            if (digit < 0) return false;
+            acc = acc * 10 + digit;
+            if (acc > int.MaxValue) return false;
+        }
+        value = (int)acc;
+        return true;
+    }
+
     private static Match? TryMatchEpisode(string text, out int? season, out int? episode, out int? endEpisode)
     {
         season = null; episode = null; endEpisode = null;
 
         var m = SeasonEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out var s) && TryParseDigits(m.Groups["e"].Value, out var e))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
-            if (m.Groups["ee"].Success && int.TryParse(m.Groups["ee"].Value, out var ee) && ee > episode)
+            season = s;
+            episode = e;
+            if (m.Groups["ee"].Success && TryParseDigits(m.Groups["ee"].Value, out var ee) && ee > e)
                 endEpisode = ee;
             return m;
         }
 
         m = AltEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out s) && TryParseDigits(m.Groups["e"].Value, out e))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+            season = s;
+            episode = e;
             return m;
         }
 
         m = LongSeasonEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out s) && TryParseDigits(m.Groups["e"].Value, out e))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+            season = s;
+            episode = e;
             return m;
         }
 
         m = ArabicEpRx().Match(text);
         if (m.Success)
         {
-            if (m.Groups["s"].Success) season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            if (m.Groups["e"].Success) episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
-            return m;
+            var matchedAny = false;
+            if (m.Groups["s"].Success)
+            {
+                if (!TryParseDigits(m.Groups["s"].Value, out s)) return null;
+                season = s;
+                matchedAny = true;
+            }
+            if (m.Groups["e"].Success)
+            {
+                if (!TryParseDigits(m.Groups["e"].Value, out e)) return null;
+                episode = e;
+                matchedAny = true;
+            }
+            if (matchedAny) return m;
         }
 
         m = StandaloneSeasonRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out s))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
+            season = s;
             return m;
         }
 
         m = StandaloneEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["e"].Value, out e))
         {
             season = 1;
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+            episode = e;
             return m;
         }
 
