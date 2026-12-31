@@ -5,7 +5,7 @@ import {
 import { openLyricsView } from './lyrics.js';
 import { W } from '../registry.js';
 
-const IS_ANDROID_APP = !!bridge;
+const isAndroidApp = () => !!bridge;
 
 function findVideoPlayerPage() {
   const p = (cfg.pages || []).find((pg) => pg.enabled !== false && pg.id && Array.isArray(pg.widgets) && pg.widgets.some((w) => w.type === 'video-player'));
@@ -153,7 +153,7 @@ function checkAutoMedia() {
     dismissedVideoSig = '';
     if (lastMode !== 'music') {
       if (activeOverlayCtl && !activeOverlayCtl.isDrawerOpen()) activeOverlayCtl.dismiss(false);
-      if (IS_ANDROID_APP) switchToMusicLyrics();
+      if (isAndroidApp()) switchToMusicLyrics();
     }
     lastMode = 'music';
   } else if (!active) {
@@ -449,7 +449,7 @@ function mountVideoRemote(container, options = {}) {
     } else if (!embedded && sawVideo && !switchedToMusic && !historyOpen && !searchOpen && anyMedia && anyMedia.mediaKind !== 'video' && (anyMedia.playing || anyMedia.title)) {
       switchedToMusic = true;
       dismiss();
-      if (IS_ANDROID_APP) switchToMusicLyrics();
+      if (isAndroidApp()) switchToMusicLyrics();
       return;
     }
 
