@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.CountDownLatch
@@ -12,6 +12,32 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AgentStreamReconnectTest {
+
+    @Test
+    fun reconnectInterruptDoesNotLeakIntoNextAttempt() {
+        val interrupted = java.util.concurrent.ArrayBlockingQueue<Boolean>(1)
+        var first = true
+        lateinit var stream: AgentStream
+        stream = AgentStream(
+            link = null,
+            openStream = { _, _, _ ->
+                if (first) {
+                    first = false
+                    // Return without consuming the wakeup, just like a socket closed during I/O.
+                    stream.reconnectNow()
+                } else {
+                    interrupted.offer(Thread.currentThread().isInterrupted)
+                }
+                null
+            },
+        ) { _, _ -> }
+        try {
+            stream.start()
+            assertEquals(false, interrupted.poll(2, TimeUnit.SECONDS))
+        } finally {
+            stream.stop()
+        }
+    }
 
     private fun blockingStream(route: AgentLink.Route): Pair<AgentLink.Stream, PipedOutputStream> {
         val out = PipedOutputStream()
@@ -119,23 +145,37 @@ class AgentStreamReconnectTest {
 
     @Test
     fun stopClearsActiveRoute() {
-        val opened = CountDownLatch(1)
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val body = object : InputStream() {
+            override fun read(): Int {
+                reading.countDown()
+                while (true) {
+                    try {
+                        release.await()
+                        return -1
+                    } catch (_: InterruptedException) {
+                        // stop() interrupts the reader. Keep cleanup blocked until the assertion.
+                    }
+                }
+            }
+        }
         val stream = AgentStream(
             link = null,
             openStream = { _, _, _ ->
-                val reply = AgentLink.Reply(200, "text/event-stream", ByteArrayInputStream(ByteArray(0)))
+                val reply = AgentLink.Reply(200, "text/event-stream", body)
                 AgentLink.Stream(AgentLink.Route.WIFI, reply, "pc-1")
             },
-        ) { event, _ ->
-            if (event == "open") opened.countDown()
-        }
+        ) { _, _ -> }
 
         try {
             stream.start()
-            assertTrue(opened.await(2, TimeUnit.SECONDS))
+            assertTrue(reading.await(2, TimeUnit.SECONDS))
+            assertEquals(AgentLink.Route.WIFI, stream.activeRoute)
             stream.stop()
             assertNull(stream.activeRoute)
         } finally {
+            release.countDown()
             stream.stop()
         }
     }

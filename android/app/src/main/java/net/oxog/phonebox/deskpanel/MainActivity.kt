@@ -506,7 +506,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /** Handles USB plug/unplug transitions from either the broadcast receiver or standby polling. */
-    private fun handleUsbLinkChange(up: Boolean) {
+    private fun handleUsbLinkChange(up: Boolean, fromPoll: Boolean = false) {
         if (up == lastHandledUsbLink) return
         lastHandledUsbLink = up
         standbyUsbLink = up
@@ -514,7 +514,7 @@ class MainActivity : Activity(), SensorEventListener {
         Log.i("PhoneBox", "power standby: USB data link -> $up")
         if (!up) {
             link.markUsbDisconnected()
-            if (stream.activeRoute == AgentLink.Route.USB) stream.reconnectNow()
+            if (stream.activeRoute != AgentLink.Route.WIFI) stream.reconnectNow()
         } else {
             val gen = link.currentUsbGeneration()
             for (delayMs in longArrayOf(1500L, 4000L)) {
@@ -532,6 +532,7 @@ class MainActivity : Activity(), SensorEventListener {
                 standbyHandler.postAtTime(probe, usbUpgradeToken, SystemClock.uptimeMillis() + delayMs)
             }
         }
+        if (fromPoll) return // The running tick schedules its own successor.
         standbyHandler.removeCallbacks(standbyTick)
         standbyHandler.post(standbyTick)
     }
@@ -613,7 +614,7 @@ class MainActivity : Activity(), SensorEventListener {
         override fun run() {
             if (standbyDestroyed || standbyMode == "off") return
 
-            handleUsbLinkChange(standbyReadUsbLink())
+            handleUsbLinkChange(standbyReadUsbLink(), fromPoll = true)
             standbyReconcile()
 
             if (!standbyHostAlive) standbyProbe()

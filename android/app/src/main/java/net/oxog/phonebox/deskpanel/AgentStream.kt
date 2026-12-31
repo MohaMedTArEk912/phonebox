@@ -104,11 +104,18 @@ class AgentStream(
      * Requests arriving within [minReconnectGapNs] are coalesced and deferred until the gap expires so a loose
      * cable cannot spin a reconnect loop while the latest handoff (e.g. an unplug) is still honored promptly.
      */
-    fun reconnectNow() {
+    fun reconnectNow() = requestReconnect(null)
+
+    private fun requestReconnect(timerGeneration: Int?) {
         val active: Closeable?
-        val worker: Thread?
         synchronized(gate) {
             if (!running) return
+            if (timerGeneration != null) {
+                if (generation != timerGeneration) return
+                deferredScheduled = false
+                if (!pendingDeferred) return
+                // A newer reconnect may have moved the deadline while this timer slept.
+            }
             val now = clockNs()
             val elapsed = now - lastReconnectNs
             if (lastReconnectNs != 0L && elapsed < minReconnectGapNs) {
@@ -119,7 +126,7 @@ class AgentStream(
                     val waitMs = maxOf(1L, ((minReconnectGapNs - elapsed) + 999_999L) / 1_000_000L)
                     Thread({
                         try { Thread.sleep(waitMs) } catch (_: InterruptedException) { return@Thread }
-                        triggerDeferredReconnect(scheduledGen)
+                        requestReconnect(scheduledGen)
                     }, "agent-stream-reconnect-defer").apply { isDaemon = true }.start()
                 }
                 return
@@ -129,28 +136,9 @@ class AgentStream(
             reconnectSeq++
             forceReconnect = true
             active = current
-            worker = thread
+            thread?.interrupt()
         }
         closeOffCallingThread(active)
-        worker?.interrupt()
-    }
-
-    private fun triggerDeferredReconnect(scheduledGen: Int) {
-        val active: Closeable?
-        val worker: Thread?
-        synchronized(gate) {
-            if (!running || generation != scheduledGen) return
-            deferredScheduled = false
-            if (!pendingDeferred) return
-            pendingDeferred = false
-            lastReconnectNs = clockNs()
-            reconnectSeq++
-            forceReconnect = true
-            active = current
-            worker = thread
-        }
-        closeOffCallingThread(active)
-        worker?.interrupt()
     }
 
     private fun closeOffCallingThread(active: Closeable?) {
@@ -189,7 +177,10 @@ class AgentStream(
             var failedWith: Int? = null // the HTTP status of a refused attempt; null with failed = no route
             var failed = false
             var body: Closeable? = null
+            val usbGeneration = link?.currentUsbGeneration()
             val seqBeforeAttempt = synchronized(gate) {
+                if (!alive()) return
+                Thread.interrupted() // Consume the previous wakeup before opening a new socket.
                 forceReconnect = false
                 reconnectSeq
             }
@@ -208,7 +199,9 @@ class AgentStream(
                 var reconnect = false
                 val attached = synchronized(gate) {
                     if (!alive()) false
-                    else if (forceReconnect || reconnectSeq != seqBeforeAttempt) {
+                    else if (forceReconnect || reconnectSeq != seqBeforeAttempt ||
+                        (route == AgentLink.Route.USB && usbGeneration != link?.currentUsbGeneration())
+                    ) {
                         forceReconnect = false
                         reconnect = true
                         false
