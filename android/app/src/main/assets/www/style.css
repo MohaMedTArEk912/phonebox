@@ -5082,4 +5082,6 @@ body.controls-top #minBtn { bottom: auto; top: max(28px, calc(env(safe-area-inse
 .m-video-pill[hidden] { display: none; }
 .w-media.is-video .art-wrap.is-video-frame { aspect-ratio: 16 / 9; }
 .w-media.is-video .art-wrap.is-video-frame img { object-fit: cover; }
+.w-media.is-video .art-wrap.is-video-poster { aspect-ratio: 2 / 3; width: auto; max-width: 112px; }
+.art-wrap.is-video-poster img { object-fit: cover; object-position: center top; }
 .m-video-skips[hidden] { display: none; }
