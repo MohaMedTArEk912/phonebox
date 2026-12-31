@@ -66,7 +66,7 @@ public static partial class VideoDetector
         var hasVideoExt = VideoExtRx().IsMatch(title);
         var hasAudioExt = AudioExtRx().IsMatch(title);
         var hasEpisode = HasEpisodeToken(combined);
-        var hasReleaseTags = ReleaseTagRx().IsMatch(combined);
+        var hasReleaseTags = VideoReleaseRx().IsMatch(combined);
         var hasSiteSuffix = StreamingSiteSuffixRx().IsMatch(combined);
 
         // 1. Explicit music apps stay music unless it is literally a video episode file.
@@ -95,6 +95,9 @@ public static partial class VideoDetector
         // 5. OS-reported playback type (Windows GSMTC).
         if (string.Equals(playbackTypeHint, "video", StringComparison.OrdinalIgnoreCase))
             return isMusicOnWeb && durMs is > 0 and < 8 * 60_000 ? "music" : "video";
+
+        if (hasAudioExt || string.Equals(playbackTypeHint, "music", StringComparison.OrdinalIgnoreCase))
+            return "music";
 
         // 6. Browser / Media Player long-form heuristic.
         if (BrowserApps.Contains(app) && durMs >= 12 * 60_000 && string.IsNullOrWhiteSpace(album))
@@ -418,6 +421,10 @@ public static partial class VideoDetector
 
     [GeneratedRegex(@"^\s*(?:S(?<s>\d{1,2})\s*[:.\-]?\s*E(?<e>\d{1,3})|Season\s*(?<s>\d{1,2})\s*Episode\s*(?<e>\d{1,3}))[\s:.\-–—]*(?<rest>.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex LeadingEpisodeOnlyRx();
+
+    // Audio codecs and edition labels are useful for cleanup but do not identify video.
+    [GeneratedRegex(@"\b(2160p|1080p|720p|480p|360p|4K|UHD|Blu[\s.\-]?Ray|BDRip|BRRip|WEBRip|HDRip|DVDRip|HDTV|x264|x265|H\.?264|H\.?265|HEVC|AV1|Dolby[\s.\-]?Vision)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex VideoReleaseRx();
 
     [GeneratedRegex(@"\b(2160p|1080p|720p|480p|360p|4K|UHD|Blu[\s.\-]?Ray|BDRip|BRRip|WEB[\s.\-]?DL|WEBRip|HDRip|DVDRip|HDTV|REMUX|x264|x265|H\.?264|H\.?265|HEVC|AV1|10bit|8bit|HDR10\+?|HDR|Dolby[\s.\-]?Vision|DV|Atmos|TrueHD|DTS[\s.\-]?HD|DDP?5\.?1|DD5\.?1|AAC2?\.?0|AAC|FLAC|AC3|Dual[\s.\-]?Audio|Multi[\s.\-]?Sub|PROPER|REPACK|EXTENDED|UNRATED|DIRECTORS\.?CUT|YIFY|YTS|RARBG|SubsPlease|Erai-raws)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ReleaseTagRx();
