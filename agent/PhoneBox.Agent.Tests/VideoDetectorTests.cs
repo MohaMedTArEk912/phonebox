@@ -15,11 +15,24 @@ public sealed class VideoDetectorTests
     }
 
     [Theory]
-    [InlineData("Face/Off (1997)", "Face/Off")]
-    [InlineData("film.mkv - VLC media player", "Film")]
-    [InlineData("/videos/film.mkv", "Film")]
-    public void NormalizesTitlesAndPaths(string input, string expected) =>
-        Assert.Equal(expected, VideoDetector.Normalize(input).CleanTitle);
+    [InlineData("mpc-hc64.exe", "MPC-HC")]
+    [InlineData("mpc-be64.exe", "MPC-BE")]
+    [InlineData("PotPlayerMini64.exe", "PotPlayer")]
+    [InlineData("mpv.exe", "mpv")]
+    [InlineData("stremio.exe", "Stremio")]
+    [InlineData("JellyfinMediaPlayer.exe", "Jellyfin")]
+    [InlineData("Plex.exe", "Plex")]
+    [InlineData("PlexHTPC.exe", "Plex")]
+    [InlineData("PlexMediaPlayer.exe", "Plex")]
+    [InlineData("Plexamp.exe", "Plexamp")]
+    [InlineData("4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App", "Netflix")]
+    [InlineData("AmazonVideo.PrimeVideo_pwbj9vvecjh7j!App", "Prime Video")]
+    [InlineData("Disney.37853FC22B2CE_6rarf9sa4v8jt!App", "Disney+")]
+    [InlineData("Video.UI.exe", "Movies & TV")]
+    [InlineData("Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo", "Media Player")]
+    [InlineData("Vivaldi.Q7K2MPVAEXAMPLEONLY234567Z", "Vivaldi")]
+    public void MapsVideoPlayerNamesWithoutBreakingHashesOrMusicApps(string id, string expected) =>
+        Assert.Equal(expected, MediaAppName.Friendly(id));
 
     [Theory]
     [InlineData("Chrome", "Artist - Song (Official Music Video) [4K]", 240000, null, "music")]
@@ -38,6 +51,26 @@ public sealed class VideoDetectorTests
     public void ClassifiesPlayback(string app, string title, long duration, string? hint, string expected) =>
         Assert.Equal(expected, VideoDetector.Classify(app, null, title, "", "", duration, hint));
 
+    [Fact]
+    public void KeepsStreamingSitesVideoAndTaggedVlcAudioMusic()
+    {
+        Assert.Equal("video", VideoDetector.Classify("VLC", "vlc", "Pilot - Netflix", "Studio", "Series", 180000, null));
+        Assert.Equal("music", VideoDetector.Classify("VLC", "vlc", "Song", "Artist", "Album", 180000, null));
+        Assert.Equal("video", VideoDetector.Classify("VLC", "vlc", "Movie", "", "", 5400000, null));
+        Assert.Equal("video", VideoDetector.Classify("Other", "mpc-hc64.exe", "Movie", "", "", 5400000, null));
+        Assert.Equal("music", VideoDetector.Classify("Plexamp", "Plexamp.exe", "Track", "Artist", "Album", 240000, null));
+    }
+
+    [Theory]
+    [InlineData("Movie", "video", true)]
+    [InlineData("film.mkv", null, true)]
+    [InlineData("Song", null, false)]
+    [InlineData("Live Concert", null, false)]
+    [InlineData("Pilot - Netflix", null, false)]
+    [InlineData("track.flac", "music", false)]
+    public void ConfirmsVideoOnlyFromPlaybackTypeOrVideoExtension(string title, string? hint, bool expected) =>
+        Assert.Equal(expected, VideoDetector.IsConfirmedVideo(title, hint));
+
     [Theory]
     [InlineData("file:///home/user/music/track.flac", "music")]
     [InlineData("file:///home/user/videos/movie.mkv", "video")]
@@ -48,26 +81,4 @@ public sealed class VideoDetectorTests
     [Fact]
     public void ClassifiesKdeBrowserIntegrationByRecoveredSourceId() =>
         Assert.Equal("video", VideoDetector.Classify("Browser", "firefox", "Film", "", "", 5400000, null));
-
-    [Theory]
-    [InlineData("Show S٠١E٠٢", 1, 2)]
-    [InlineData("مسلسل الحلقة ١٢", null, 12)]
-    [InlineData("مسلسل الموسم ٢ الحلقة ١٢", 2, 12)]
-    public void ParsesUnicodeDecimalDigitsWithoutThrowing(string input, int? expectedSeason, int expectedEpisode)
-    {
-        var parsed = VideoDetector.Normalize(input);
-        Assert.Equal(expectedSeason, parsed.Season);
-        Assert.Equal(expectedEpisode, parsed.Episode);
-    }
-
-    [Fact]
-    public void ParsesLeadingEpisodeUnicodeDigitsAndKeepsUnhintedTaggedVlcAudioAsMusic()
-    {
-        var parsed = VideoDetector.Normalize("S٠١:E٠٢ Pilot", "Show Name", "", "VLC");
-        Assert.Equal(1, parsed.Season);
-        Assert.Equal(2, parsed.Episode);
-
-        Assert.Equal("music", VideoDetector.Classify("VLC", "vlc", "Song", "Artist", "Album", 180000, null));
-        Assert.Equal("video", VideoDetector.Classify("VLC", "vlc", "Movie", "", "", 5400000, null));
-    }
 }

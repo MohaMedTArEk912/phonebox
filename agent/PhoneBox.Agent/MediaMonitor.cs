@@ -221,7 +221,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config 
             PosKnown = timeline.PositionKnown,
             SampledAt = sampledAt, SourceId = s.SourceAppUserModelId,
             MediaKind = mediaKind,
-            NotMusic = mediaKind == "video",
+            NotMusic = mediaKind == "video" && VideoDetector.IsConfirmedVideo(title, playbackType),
             PlaybackTypeHint = playbackType,
             Subtitle = subtitle,
             Players = players.Count, PlayerIndex = Math.Max(0, players.FindIndex(x => x.SourceAppUserModelId == s.SourceAppUserModelId)),
