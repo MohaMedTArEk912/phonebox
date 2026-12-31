@@ -71,7 +71,6 @@ public sealed record MediaSnapshot(string App, string Title, string Artist, stri
     /// <summary>Timestamp (Unix ms) when the saved resume checkpoint was recorded.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? ResumeSavedAtMs { get; init; }
-
     /// <summary><see cref="Album"/> is the radio station's name, shown in its place. Not sent to the phone.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool AlbumIsStation { get; init; }

@@ -299,7 +299,11 @@ public sealed class MediaMonitor : BackgroundService
                 return;
             }
             var kind = VideoDetector.Classify(snap.App, snap.SourceId, snap.Title, snap.Artist, snap.Album, snap.DurMs, snap.PlaybackTypeHint);
-            snap = snap with { MediaKind = kind, NotMusic = kind == "video" };
+            snap = snap with
+            {
+                MediaKind = kind,
+                NotMusic = snap.NotMusic || (kind == "video" && VideoDetector.IsConfirmedVideo(snap.Title, snap.PlaybackTypeHint)),
+            };
             if (_macSystemMedia)
             {
                 _shown = new(snap with { ArtId = Art is null ? 0 : _artId, SampledAt = sampledAt }, null, Art, MacSystem: true);
@@ -1014,8 +1018,16 @@ public sealed class MediaMonitor : BackgroundService
                     if (Art is null || Art.Mime != nextArt.Mime || !Art.Bytes.AsSpan().SequenceEqual(nextArt.Bytes)) { Art = nextArt; _artId++; }
                 }
             }
+            var macMediaType = Str("MediaType", "mediaType");
+            string? macPlaybackTypeHint = macMediaType.Contains("audio", StringComparison.OrdinalIgnoreCase)
+                || macMediaType.Contains("music", StringComparison.OrdinalIgnoreCase) ? "music"
+                : macMediaType.Contains("video", StringComparison.OrdinalIgnoreCase) ? "video"
+                : null;
             return (new MediaSnapshot(app, title, artist, album, playing,
-                _macPositionMs, durationMs, Art is null ? 0 : _artId, duration > 0, playbackRate), "");
+                _macPositionMs, durationMs, Art is null ? 0 : _artId, duration > 0, playbackRate)
+            {
+                PlaybackTypeHint = macPlaybackTypeHint,
+            }, "");
         }
         catch (JsonException) { _macPositionKey = ""; return (null, ""); }
     }

@@ -476,7 +476,7 @@ W.media = {
     counter.type = 'button';
     counter.setAttribute('aria-label', t('w.upNext'));
     counter.style.cssText = 'margin-left:6px;opacity:.7;font-weight:600;cursor:pointer;padding:0 4px;background:none;border:0;color:inherit;font:inherit';
-    const videoMode = o.videoMode !== false;
+    const videoMode = o.videoMode === true;
     const videoPill = h('span', 'm-video-pill', tp('VIDEO'));
     videoPill.hidden = true;
     appRow.append(videoPill, counter);
