@@ -1,9 +1,11 @@
 import {
-  API, BROWSER, D, PANEL_HEADERS, PREVIEW, api, cfg, curPage, emit, fmtTime, goPage, h, haptic, media, mediaPosMs,
+  API, BROWSER, D, PANEL_HEADERS, PREVIEW, api, bridge, cfg, curPage, emit, fmtTime, goPage, h, haptic, media, mediaPosMs,
   nightOn, resolvePage, seekMedia, setMediaState, setVolDragging, tapPlayPause, endPlayHold, toast, volDragging,
 } from '../main.js';
 import { openLyricsView } from './lyrics.js';
 import { W } from '../registry.js';
+
+const IS_ANDROID_APP = !!bridge;
 
 function findVideoPlayerPage() {
   const p = (cfg.pages || []).find((pg) => pg.enabled !== false && pg.id && Array.isArray(pg.widgets) && pg.widgets.some((w) => w.type === 'video-player'));
@@ -151,7 +153,7 @@ function checkAutoMedia() {
     dismissedVideoSig = '';
     if (lastMode !== 'music') {
       if (activeOverlayCtl && !activeOverlayCtl.isDrawerOpen()) activeOverlayCtl.dismiss(false);
-      switchToMusicLyrics();
+      if (IS_ANDROID_APP) switchToMusicLyrics();
     }
     lastMode = 'music';
   } else if (!active) {
@@ -447,7 +449,7 @@ function mountVideoRemote(container, options = {}) {
     } else if (!embedded && sawVideo && !switchedToMusic && !historyOpen && !searchOpen && anyMedia && anyMedia.mediaKind !== 'video' && (anyMedia.playing || anyMedia.title)) {
       switchedToMusic = true;
       dismiss();
-      switchToMusicLyrics();
+      if (IS_ANDROID_APP) switchToMusicLyrics();
       return;
     }
 
