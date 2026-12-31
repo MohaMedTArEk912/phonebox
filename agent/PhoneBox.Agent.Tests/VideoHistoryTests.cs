@@ -112,23 +112,44 @@ public sealed class VideoHistoryTests : IDisposable
     }
 
     [Fact]
-    public void Store_AutoSeek_ConsumesOnceAndSkipsWhenAlreadyAtTarget()
+    public void Store_AutoSeek_RetryableUntilConfirmedOrCleared()
     {
         using var store = new VideoProgressStore(path: _storePath);
         var snapStart = MakeVideo("Chrome", "My Documentary - YouTube", posMs: 2_000, durMs: 1_200_000);
         store.Observe(snapStart, sourcePath: "https://example.com/doc", sourceKind: "url");
         var key = store.ListHistory()[0].Key;
 
-        store.ArmAutoSeek(key, "My Documentary", 300_000);
-        var target = store.TryConsumeAutoSeek(snapStart);
-        Assert.Equal(300_000, target);
-        // Second call must be null (one-shot).
-        Assert.Null(store.TryConsumeAutoSeek(snapStart));
+        var tok1 = store.ArmAutoSeek(key, "My Documentary", 300_000);
+        var peek1 = store.PeekAutoSeek(snapStart);
+        Assert.NotNull(peek1);
+        Assert.Equal(tok1, peek1!.Value.Token);
+        Assert.Equal(300_000, peek1.Value.TargetPosMs);
+        // Still retryable before ConfirmAutoSeek.
+        Assert.NotNull(store.PeekAutoSeek(snapStart));
+        store.ConfirmAutoSeek(snapStart, tok1);
+        Assert.Null(store.PeekAutoSeek(snapStart));
+
+        // ClearAutoSeek only clears matching token.
+        var tok2 = store.ArmAutoSeek(key, "My Documentary", 300_000);
+        store.ClearAutoSeek(tok1);
+        Assert.NotNull(store.PeekAutoSeek(snapStart));
+        store.ClearAutoSeek(tok2);
+        Assert.Null(store.PeekAutoSeek(snapStart));
 
         // If player already opened near target, skip auto-seek.
         store.ArmAutoSeek(key, "My Documentary", 300_000);
         var snapAlready = MakeVideo("Chrome", "My Documentary - YouTube", posMs: 295_000, durMs: 1_200_000);
-        Assert.Null(store.TryConsumeAutoSeek(snapAlready));
+        Assert.Null(store.PeekAutoSeek(snapAlready));
+    }
+
+    [Fact]
+    public void Store_DistinguishesMoviesByReleaseYear()
+    {
+        using var store = new VideoProgressStore(path: _storePath);
+        store.Observe(MakeVideo("VLC", "Dune (1984).mkv", posMs: 600_000, durMs: 8_000_000, playing: false));
+        store.Observe(MakeVideo("VLC", "Dune (2021).mkv", posMs: 120_000, durMs: 9_000_000, playing: false));
+
+        Assert.Equal(2, store.ListHistory().Count);
     }
 
     [Fact]
@@ -155,6 +176,8 @@ public sealed class VideoHistoryTests : IDisposable
     [InlineData("https://vimeo.com/76979871", 45_000, "https://vimeo.com/76979871#t=45s")]
     [InlineData("https://www.dailymotion.com/video/x8abcde", 80_000, "https://www.dailymotion.com/video/x8abcde?start=80")]
     [InlineData("https://www.bilibili.com/video/BV1xx411c7mD", 90_000, "https://www.bilibili.com/video/BV1xx411c7mD?t=90")]
+    [InlineData("https://www.youtube.com/watch?v=abc&t=120s&list=PL1", 0, "https://www.youtube.com/watch?v=abc&list=PL1")]
+    [InlineData("https://vimeo.com/76979871#t=45s", 0, "https://vimeo.com/76979871")]
     [InlineData("https://example.com/watch/movie", 120_000, "https://example.com/watch/movie")]
     [InlineData("javascript:alert(1)", 10_000, null)]
     [InlineData("file:///C:/Movies/test.mp4", 10_000, null)]
@@ -164,27 +187,32 @@ public sealed class VideoHistoryTests : IDisposable
     }
 
     [Fact]
-    public void Launcher_BuildLocalPlayerArgs_SupportsPlayersAndRejectsExecutables()
+    public void Launcher_BuildLocalPlayerArgs_SupportsPlayersAndRejectsNonVideo()
     {
         var vlc = VideoLauncher.BuildLocalPlayerArgs(@"D:\Movies\Film.mkv", "VLC", 125_000);
         Assert.NotNull(vlc);
         Assert.Equal("vlc.exe", vlc!.Value.ExeName);
-        Assert.Equal("--start-time=125 \"D:\\Movies\\Film.mkv\"", vlc.Value.Args);
+        Assert.Equal(["--start-time=125", @"D:\Movies\Film.mkv"], vlc.Value.Args);
 
         var mpv = VideoLauncher.BuildLocalPlayerArgs(@"D:\Movies\Film.mkv", "mpv", 125_000);
-        Assert.Equal(("mpv.exe", "--start=125 \"D:\\Movies\\Film.mkv\""), mpv);
+        Assert.Equal("mpv.exe", mpv!.Value.ExeName);
+        Assert.Equal(["--start=125", @"D:\Movies\Film.mkv"], mpv.Value.Args);
 
         var mpcHc = VideoLauncher.BuildLocalPlayerArgs(@"D:\Movies\Film.mkv", "MPC-HC", 125_000);
-        Assert.Equal(("mpc-hc64.exe", "\"D:\\Movies\\Film.mkv\" /start 125000"), mpcHc);
+        Assert.Equal("mpc-hc64.exe", mpcHc!.Value.ExeName);
+        Assert.Equal([@"D:\Movies\Film.mkv", "/start", "125000"], mpcHc.Value.Args);
 
         var mpcBe = VideoLauncher.BuildLocalPlayerArgs(@"D:\Movies\Film.mkv", "MPC-BE", 125_000);
-        Assert.Equal(("mpc-be64.exe", "\"D:\\Movies\\Film.mkv\" /start 125000"), mpcBe);
+        Assert.Equal("mpc-be64.exe", mpcBe!.Value.ExeName);
+        Assert.Equal([@"D:\Movies\Film.mkv", "/start", "125000"], mpcBe.Value.Args);
 
         var pot = VideoLauncher.BuildLocalPlayerArgs(@"D:\Movies\Film.mkv", "PotPlayer", 3_725_000);
-        Assert.Equal(("PotPlayerMini64.exe", "\"D:\\Movies\\Film.mkv\" /seek=01:02:05"), pot);
+        Assert.Equal("PotPlayerMini64.exe", pot!.Value.ExeName);
+        Assert.Equal([@"D:\Movies\Film.mkv", "/seek=01:02:05"], pot.Value.Args);
 
         Assert.Null(VideoLauncher.BuildLocalPlayerArgs(@"C:\Temp\evil.exe", "VLC", 10_000));
         Assert.Null(VideoLauncher.BuildLocalPlayerArgs(@"C:\Temp\script.bat", "mpv", 10_000));
+        Assert.Null(VideoLauncher.BuildLocalPlayerArgs(@"C:\Temp\payload.js", "VLC", 10_000));
     }
 
     [Theory]
@@ -203,11 +231,13 @@ public sealed class VideoHistoryTests : IDisposable
     }
 
     [Fact]
-    public void SourceResolver_TitlesMatch_HandlesSuffixesAndExtensions()
+    public void SourceResolver_TitlesMatch_HandlesSuffixesAndRejectsConflictingEpisodes()
     {
         Assert.True(VideoSourceResolver.TitlesMatch("Breaking Bad S01E01 - YouTube - Google Chrome", "Breaking Bad S01E01"));
         Assert.True(VideoSourceResolver.TitlesMatch("Interstellar.2014.1080p.mkv - VLC media player", "Interstellar 2014 1080p"));
         Assert.False(VideoSourceResolver.TitlesMatch("Inbox (3) - Gmail - Google Chrome", "Severance S02E01"));
+        Assert.False(VideoSourceResolver.TitlesMatch("Severance S01E01", "Severance S01E02"));
+        Assert.False(VideoSourceResolver.TitlesMatch("Severance S01E01", "Severance S02E01"));
     }
 
     [Fact]

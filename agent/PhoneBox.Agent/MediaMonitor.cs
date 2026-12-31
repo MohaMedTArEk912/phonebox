@@ -228,18 +228,23 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config 
         };
         if (nextSnap.MediaKind == "video")
         {
-            var src = sourceResolver?.Resolve(nextSnap, (sid, found) => progress?.AttachSource(sid, found.Path, found.Kind));
-            progress?.Observe(nextSnap, sourcePath: src?.Path, sourceKind: src?.Kind);
-            if (progress?.TryConsumeAutoSeek(nextSnap) is { } autoSeekMs)
+            var historyOn = config is not null && VideoProgressStore.HistoryAllowed(config.Get());
+            if (historyOn)
+            {
+                var src = sourceResolver?.Resolve(nextSnap, (sid, found) => progress?.AttachSource(sid, found.Path, found.Kind));
+                progress?.Observe(nextSnap, sourcePath: src?.Path, sourceKind: src?.Kind);
+            }
+            if (progress?.PeekAutoSeek(nextSnap) is { } autoSeek)
             {
                 try
                 {
-                    await s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(autoSeekMs + StreamTimelines.Shared.StartOf(s.SourceAppUserModelId)).Ticks);
+                    var seeked = await s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(autoSeek.TargetPosMs + StreamTimelines.Shared.StartOf(s.SourceAppUserModelId)).Ticks);
+                    if (seeked) progress.ConfirmAutoSeek(nextSnap, autoSeek.Token);
                 }
                 catch (Exception ex) { log.LogDebug("video auto-seek: {Msg}", ex.Message); }
             }
         }
-        else
+        else if (config is not null && VideoProgressStore.HistoryAllowed(config.Get()))
         {
             progress?.Observe(nextSnap);
         }

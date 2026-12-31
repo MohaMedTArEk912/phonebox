@@ -31,9 +31,21 @@ public sealed class VideoProgressStore : IDisposable
         public long SavedAtMs { get; set; }
     }
 
+    public static bool HistoryAllowed(AgentConfig cfg) =>
+        cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "video-player" && w.Bool("history") == true);
+
+    public static bool OpenAllowed(AgentConfig cfg) =>
+        cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "video-player" && w.Bool("openHistory") == true);
+
+    public static bool MetadataAllowed(AgentConfig cfg) =>
+        cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "video-player" && w.Bool("metadata") == true);
+
+    public static bool ControlsAllowed(AgentConfig cfg) =>
+        cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "video-player" && w.Bool("controls") == true);
+
     public sealed record ResumeOffer(long PosMs, long SavedAtMs);
 
-    private sealed record PendingAutoSeek(string? Key, string? Title, long TargetPosMs, long ExpiresAtTick);
+    private sealed record PendingAutoSeek(long Token, string? Key, string? Title, long TargetPosMs, long ExpiresAtTick);
 
     private const int MaxEntries = 200;
     private const long MinSavePosMs = 15_000;
@@ -56,10 +68,14 @@ public sealed class VideoProgressStore : IDisposable
     private string? _activeResolvedKey;
     private string? _activeResolvedTitle;
     private bool _activeDismissed;
+    private bool _activeInitialResumeChecked;
+    private bool _activeLastPlaying;
+    private bool _activeLastCompleted;
     private Entry? _activePending;
     private long _activeLastPosMs;
     private long _activeLastDurMs;
     private PendingAutoSeek? _autoSeek;
+    private long _nextAutoSeekToken;
     private bool _dirty;
     private long _lastSavedAtTick;
 
@@ -125,7 +141,7 @@ public sealed class VideoProgressStore : IDisposable
     }
 
     internal static string SessionIdOf(MediaSnapshot snap) =>
-        $"{snap.SourceId ?? snap.App}|{snap.Title}";
+        $"{snap.SourceId ?? snap.App}|{snap.Title}|{snap.Artist}|{snap.Album}";
 
     private static List<string> CandidateKeys(MediaSnapshot snap, VideoParseResult parsed, VideoMetadata? meta)
     {
@@ -141,9 +157,17 @@ public sealed class VideoProgressStore : IDisposable
         var clean = (!string.IsNullOrWhiteSpace(meta?.Title) ? meta.Title : parsed.CleanTitle).Trim().ToLowerInvariant();
         if (clean.Length >= 2)
         {
-            var kind = meta?.Kind is "episode" or "series" || s is not null || e is not null ? "tv" : "v";
-            keys.Add($"{kind}:{clean}|s{s}|e{e}");
-            if (y is not null) keys.Add($"{kind}:{clean}|{y}");
+            var isTv = meta?.Kind is "episode" or "series" || s is not null || e is not null;
+            var kind = isTv ? "tv" : "v";
+            if (!isTv && y is not null)
+            {
+                keys.Add($"{kind}:{clean}|{y}");
+            }
+            else
+            {
+                keys.Add($"{kind}:{clean}|s{s}|e{e}");
+                if (y is not null) keys.Add($"{kind}:{clean}|{y}");
+            }
         }
         var raw = (snap.Title ?? "").Trim().ToLowerInvariant();
         if (raw.Length >= 2) keys.Add($"raw:{raw}");
@@ -151,7 +175,8 @@ public sealed class VideoProgressStore : IDisposable
     }
 
     private static bool IsNearEnd(long posMs, long durMs) =>
-        durMs >= MinVideoDurMs * 2 && (posMs >= durMs - FinishedTailMs || posMs >= (long)(durMs * 0.95));
+        (durMs >= 10_000 && posMs >= (long)(durMs * 0.95))
+        || (durMs >= MinVideoDurMs * 2 && posMs >= durMs - FinishedTailMs);
 
     /// <summary>
     /// Updates saved watch history and playback checkpoint for the active video (flushing to disk when
@@ -176,6 +201,9 @@ public sealed class VideoProgressStore : IDisposable
                 _activeResolvedKey = null;
                 _activeResolvedTitle = null;
                 _activeDismissed = false;
+                _activeInitialResumeChecked = false;
+                _activeLastPlaying = false;
+                _activeLastCompleted = false;
                 _activePending = null;
                 _activeLastPosMs = 0;
                 _activeLastDurMs = 0;
@@ -194,6 +222,7 @@ public sealed class VideoProgressStore : IDisposable
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var cleanPath = string.IsNullOrWhiteSpace(sourcePath) ? null : sourcePath.Trim();
         var cleanKind = string.IsNullOrWhiteSpace(sourceKind) ? null : sourceKind.Trim();
+        var curYear = meta?.Year ?? parsed.Year;
 
         lock (_gate)
         {
@@ -206,6 +235,9 @@ public sealed class VideoProgressStore : IDisposable
                 _activeResolvedKey = null;
                 _activeResolvedTitle = null;
                 _activeDismissed = false;
+                _activeInitialResumeChecked = false;
+                _activeLastPlaying = snap.Playing;
+                _activeLastCompleted = false;
                 _activePending = null;
                 _activeLastPosMs = 0;
                 _activeLastDurMs = 0;
@@ -220,12 +252,13 @@ public sealed class VideoProgressStore : IDisposable
                 keys.Insert(0, _activeResolvedKey);
             }
 
-            // Look up any existing entry across all candidate keys (resolved IMDb ID, normalized title, raw title).
+            // Look up any existing entry across all candidate keys (skipping movies with a conflicting known year).
             Entry? existing = null;
             foreach (var k in keys)
             {
                 if (_entries.TryGetValue(k, out var hit))
                 {
+                    if (curYear is not null && hit.Year is not null && curYear != hit.Year) continue;
                     existing = hit;
                     break;
                 }
@@ -240,14 +273,13 @@ public sealed class VideoProgressStore : IDisposable
                 ? meta.EpisodeTitle
                 : (!string.IsNullOrWhiteSpace(existing?.EpisodeTitle) ? existing.EpisodeTitle : parsed.EpisodeHint);
 
-            if (existing is not null && !existing.Completed && existing.PosMs >= MinSavePosMs && !_activeDismissed)
+            if (existing is not null && !existing.Completed && existing.PosMs >= MinSavePosMs && !_activeDismissed && !_activeInitialResumeChecked)
             {
                 // Guard against players starting fresh at 0:00 (or earlier than saved checkpoint):
-                // offer to continue if saved position is meaningfully ahead of current position.
+                // offer to continue only on session open/switch, never on an in-session backward seek.
                 var effectiveDur = durMs > 0 ? durMs : existing.DurMs;
                 if (posMs + ResumeGapMs < existing.PosMs && !IsNearEnd(existing.PosMs, effectiveDur))
                 {
-                    // Still capture newly discovered source path/kind/app without overwriting the saved timestamp.
                     if (UpdateSourceFieldsLocked(existing, resolvedPath, resolvedKind, resolvedApp, resolvedSourceId))
                     {
                         _dirty = true;
@@ -258,12 +290,19 @@ public sealed class VideoProgressStore : IDisposable
                         _activePending = existing;
                     return new ResumeOffer(_activePending.PosMs, _activePending.SavedAtMs);
                 }
-                else if (_activePending is not null && posMs + ResumeGapMs >= _activePending.PosMs)
+                else
                 {
-                    // User already seeked to or reached the checkpoint (e.g. player auto-resumed or user tapped Continue).
-                    _activePending = null;
-                    _activeDismissed = true;
+                    _activeInitialResumeChecked = true;
+                    if (_activePending is not null && posMs + ResumeGapMs >= _activePending.PosMs)
+                    {
+                        _activePending = null;
+                        _activeDismissed = true;
+                    }
                 }
+            }
+            else if (_activePending is null)
+            {
+                _activeInitialResumeChecked = true;
             }
 
             // If an offer is currently active and unanswered, don't overwrite the saved checkpoint with 0:00..2:00 playback.
@@ -339,8 +378,12 @@ public sealed class VideoProgressStore : IDisposable
             };
 
             var hadKey = _entries.TryGetValue(primaryKey, out var prevAtPrimary);
-            var forceSave = !snap.Playing
-                || isNearEnd
+            var transitionedToPaused = _activeLastPlaying && !snap.Playing;
+            var transitionedToCompleted = !_activeLastCompleted && completed;
+            _activeLastPlaying = snap.Playing;
+            _activeLastCompleted = completed;
+            var forceSave = transitionedToPaused
+                || transitionedToCompleted
                 || !hadKey
                 || (prevAtPrimary is not null && prevAtPrimary.SourcePath != entry.SourcePath);
 
@@ -466,28 +509,44 @@ public sealed class VideoProgressStore : IDisposable
         }
     }
 
-    /// <summary>Arms a one-shot auto-seek so a newly launched video jumps to <paramref name="targetPosMs"/> once ready.</summary>
-    public void ArmAutoSeek(string? key, string? title, long targetPosMs)
+    /// <summary>Arms a one-shot auto-seek so a newly launched video jumps to <paramref name="targetPosMs"/> once ready. Returns a token for clearing/confirming.</summary>
+    public long ArmAutoSeek(string? key, string? title, long targetPosMs)
     {
-        if (targetPosMs < 5_000) return;
+        if (targetPosMs < 5_000) return 0;
         lock (_gate)
         {
+            var token = ++_nextAutoSeekToken;
             _autoSeek = new PendingAutoSeek(
+                Token: token,
                 Key: string.IsNullOrWhiteSpace(key) ? null : key.Trim(),
                 Title: string.IsNullOrWhiteSpace(title) ? null : title.Trim(),
                 TargetPosMs: targetPosMs,
                 ExpiresAtTick: Environment.TickCount64 + AutoSeekWindowMs);
+            return token;
+        }
+    }
+
+    /// <summary>Clears a pending auto-seek only if its token matches the one currently armed.</summary>
+    public void ClearAutoSeek(long token)
+    {
+        if (token == 0) return;
+        lock (_gate)
+        {
+            if (_autoSeek?.Token == token) _autoSeek = null;
         }
     }
 
     /// <summary>
-    /// If a pending auto-seek matches <paramref name="snap"/> and the player is seekable, consumes it
-    /// and returns the target position in milliseconds (or null if already at that position).
+    /// If a pending auto-seek matches <paramref name="snap"/> and the player is seekable, returns its token and
+    /// target position without consuming it until <see cref="ConfirmAutoSeek"/> is called after seek success.
     /// </summary>
-    public long? TryConsumeAutoSeek(MediaSnapshot? snap)
+    public (long Token, long TargetPosMs)? PeekAutoSeek(MediaSnapshot? snap)
     {
         if (snap is null || snap.MediaKind != "video" || string.IsNullOrWhiteSpace(snap.Title))
             return null;
+
+        var parsed = VideoDetector.Normalize(snap.Title, snap.Artist, snap.Album, snap.App);
+        var snapKeys = CandidateKeys(snap, parsed, null);
 
         lock (_gate)
         {
@@ -501,7 +560,7 @@ public sealed class VideoProgressStore : IDisposable
             if (!snap.CanSeek || snap.DurMs <= 0) return null;
 
             var matched = false;
-            if (!string.IsNullOrWhiteSpace(pending.Key) && string.Equals(_activeKey, pending.Key, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(pending.Key) && snapKeys.Contains(pending.Key, StringComparer.OrdinalIgnoreCase))
             {
                 matched = true;
             }
@@ -518,14 +577,31 @@ public sealed class VideoProgressStore : IDisposable
             if (!matched) return null;
 
             var curPos = MediaTimeline.AdvancePositionMs(snap.PosMs, snap.AgeMs, snap.Playing, snap.PlaybackRate, snap.DurMs);
-            _autoSeek = null;
-            _activeDismissed = true;
-            _activePending = null;
-
             if (Math.Abs(curPos - pending.TargetPosMs) <= AutoSeekToleranceMs)
+            {
+                _autoSeek = null;
+                _activeDismissed = true;
+                _activePending = null;
                 return null;
+            }
 
-            return Math.Clamp(pending.TargetPosMs, 0L, snap.DurMs);
+            return (pending.Token, Math.Clamp(pending.TargetPosMs, 0L, snap.DurMs));
+        }
+    }
+
+    /// <summary>Commits an auto-seek and dismisses the resume offer after the player accepts the seek.</summary>
+    public void ConfirmAutoSeek(MediaSnapshot? snap, long token)
+    {
+        if (token == 0) return;
+        lock (_gate)
+        {
+            if (_autoSeek?.Token != token) return;
+            _autoSeek = null;
+            if (snap is not null && _activeSessionId == SessionIdOf(snap))
+            {
+                _activeDismissed = true;
+                _activePending = null;
+            }
         }
     }
 

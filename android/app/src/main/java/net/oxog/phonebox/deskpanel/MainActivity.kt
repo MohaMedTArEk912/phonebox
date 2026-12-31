@@ -336,6 +336,7 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var standbyAgentDataAt = 0L   // elapsedRealtime of the agent's last answer, either transport
     @Volatile private var standbyUsbLink = false    // an enumerated USB data link proves that computer is running
     @Volatile private var standbyPlugged = true     // USB charge state: the "power" criterion, and probe timing
+    @Volatile private var panelStreamOpen = false   // tracks live SSE stream state separately from last request route
     private var wifiNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val panelWifiLock by lazy {
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as? android.net.wifi.WifiManager
@@ -719,7 +720,9 @@ class MainActivity : Activity(), SensorEventListener {
         // while the agent can't be reached, the stream asks every second at first (a restart, #2441), then less and less
         // often, up to every 30 s (#1035): each attempt costs a connection, and the panel's own poll still notices the computer coming back
         stream = AgentStream(link, retryMaxMs = PANEL_STREAM_RETRY_MAX_MS, quickRetries = PANEL_STREAM_QUICK_RETRIES,
-            shouldRotateWifi = { standbyUsbLink }) { event, data ->
+            shouldRotateWifi = { standbyUsbLink || standbyUsbReceiver == null }) { event, data ->
+            if (event == "open") panelStreamOpen = true
+            else if (event == "close") panelStreamOpen = false
             markHostAnswer()   // a beat on the live stream is proof of life too
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
             runOnUiThread { if (!destroyed) web.evaluateJavascript(js, null) }
@@ -732,7 +735,7 @@ class MainActivity : Activity(), SensorEventListener {
                 .build()
             val cb = object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
-                    if (!destroyed && link.route == AgentLink.Route.NONE) {
+                    if (!destroyed && !panelStreamOpen && link.route != AgentLink.Route.USB) {
                         Log.i("PhoneBox", "Wi-Fi available: reconnecting stream")
                         stream.reconnectNow()
                     }

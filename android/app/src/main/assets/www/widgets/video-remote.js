@@ -1,19 +1,27 @@
 import {
-  API, BROWSER, D, PANEL_HEADERS, PREVIEW, api, cfg, curPage, emit, fmtTime, goPage, h, haptic, media, mediaPosMs,
-  nightOn, resolvePage, seekMedia, setMediaState, setVolDragging, tapPlayPause, endPlayHold, toast, volDragging,
+  API, BROWSER, D, PANEL_HEADERS, PREVIEW, api, bridge, cfg, curPage, emit, fmtTime, goPage, h, haptic, media, mediaPosMs,
+  nightOn, pagePaused, resolvePage, seekMedia, setMediaState, setVolDragging, tapPlayPause, endPlayHold, toast, volDragging,
 } from '../main.js';
 import { W } from '../registry.js';
 
+const isAndroidApp = () => !!bridge;
+
+function findVideoPlayerPageDef() {
+  return (cfg.pages || []).find((pg) => pg.enabled !== false && pg.id && Array.isArray(pg.widgets) && pg.widgets.some((w) => w.type === 'video-player')) || null;
+}
+
 function findVideoPlayerPage() {
-  const p = (cfg.pages || []).find((pg) => pg.enabled !== false && pg.id && Array.isArray(pg.widgets) && pg.widgets.some((w) => w.type === 'video-player'));
+  const p = findVideoPlayerPageDef();
   return p ? resolvePage(p.id) : -1;
 }
 
 function switchToMusicLyrics() {
+  if (!isAndroidApp()) return;
+  if (pagePaused) return;
   const lyricsPage = (cfg.pages || []).find((p) => p.enabled !== false && p.id && Array.isArray(p.widgets) && p.widgets.some((w) => w.type === 'lyrics'));
   if (lyricsPage) {
     const idx = resolvePage(lyricsPage.id);
-    if (idx >= 0 && curPage !== idx) goPage(idx);
+    if (idx >= 0 && curPage !== idx) goPage(idx, false, false, true);
   }
 }
 
@@ -110,21 +118,26 @@ const fmtAgo = (ms) => {
 
 let activeOverlay = null;
 let activeOverlayCtl = null;
-let embeddedCtl = null;
+const embeddedCtls = new Map();
 let lastMode = 'none';
 let lastVideoSig = '';
 let dismissedVideoSig = '';
 
+const anyEmbeddedDrawerOpen = () => {
+  for (const c of embeddedCtls.values()) if (c?.isDrawerOpen?.()) return true;
+  return false;
+};
+
 const videoSigOf = (m) => (m ? `${m.app || ''}|${m.title || ''}` : '');
 
 function checkAutoMedia() {
-  if (PREVIEW || nightOn) return;
+  if (PREVIEW || nightOn || pagePaused) return;
   const approval = document.getElementById('approval');
   if (approval && !approval.hidden) return;
   const overview = document.getElementById('overview');
   if (overview && !overview.hidden) return;
-  if (document.querySelector('.sheet.on, .note-edit, .session-backdrop, .cam-big')) return;
-  if (activeOverlayCtl?.isDrawerOpen() || embeddedCtl?.isDrawerOpen()) return;
+  if (document.querySelector('#pSheet:not([hidden]), .note-edit, .session-backdrop, .cam-big')) return;
+  if (activeOverlayCtl?.isDrawerOpen() || anyEmbeddedDrawerOpen()) return;
 
   const active = media && !media.idle ? media : null;
   const mode = (!active || !active.playing) ? 'none' : (active.mediaKind === 'video' && !active.phone) ? 'video' : 'music';
@@ -135,7 +148,7 @@ function checkAutoMedia() {
     const videoPageIdx = findVideoPlayerPage();
     if (videoPageIdx >= 0) {
       if (curPage !== videoPageIdx && (lastMode !== 'video' || sig !== lastVideoSig)) {
-        goPage(videoPageIdx);
+        goPage(videoPageIdx, false, false, true);
       }
     } else if (!activeOverlay && sig !== dismissedVideoSig && (lastMode !== 'video' || sig !== lastVideoSig)) {
       openVideoRemote({ perApp: true, forceModal: true });
@@ -163,11 +176,13 @@ if (typeof window !== 'undefined' && !window.__pbAutoMediaBound) {
 
 export function openVideoRemote(options = {}) {
   if (!options.forceModal) {
-    const videoPageIdx = findVideoPlayerPage();
+    const pageDef = findVideoPlayerPageDef();
+    const videoPageIdx = pageDef ? resolvePage(pageDef.id) : -1;
     if (videoPageIdx >= 0) {
+      const targetCtl = embeddedCtls.get(pageDef.id) || null;
       if (curPage !== videoPageIdx) goPage(videoPageIdx);
-      if (options.tab === 'history') embeddedCtl?.openHistory?.();
-      return embeddedCtl?.root || null;
+      if (options.tab === 'history') targetCtl?.openHistory?.();
+      return targetCtl?.root || null;
     }
   }
   if (activeOverlay) {
@@ -181,6 +196,7 @@ export function openVideoRemote(options = {}) {
 
 function mountVideoRemote(container, options = {}) {
   const embedded = options.embedded === true;
+  const pageId = options.pageId || null;
   const perApp = options.perApp === true;
   const previousFocus = embedded ? null : document.activeElement;
 
@@ -383,11 +399,10 @@ function mountVideoRemote(container, options = {}) {
   let volTimer = 0;
   let volRelease = 0;
   let searchOpen = false;
+  let searchMediaSig = '';
   let historyOpen = false;
   let historyItems = [];
   let clearArmedUntil = 0;
-  let sawVideo = false;
-  let switchedToMusic = false;
 
   const cur = () => (media && !media.phone ? media : null);
   const audioNow = () => (perApp ? (D.state?.mediaAudio || D.state?.audio) : D.state?.audio);
@@ -437,16 +452,18 @@ function mountVideoRemote(container, options = {}) {
 
   const paint = () => {
     const anyMedia = media && !media.idle ? media : null;
-    if (anyMedia && !anyMedia.phone && anyMedia.mediaKind === 'video') {
-      sawVideo = true;
-    } else if (!embedded && sawVideo && !switchedToMusic && !historyOpen && !searchOpen && anyMedia && anyMedia.mediaKind !== 'video' && (anyMedia.playing || anyMedia.title)) {
-      switchedToMusic = true;
-      dismiss();
-      switchToMusicLyrics();
-      return;
+    if (!embedded && !historyOpen && !searchOpen && anyMedia && anyMedia.mediaKind !== 'video' && (anyMedia.playing || anyMedia.title)) {
+      checkAutoMedia();
+      if (closed) return;
     }
 
     const m = cur();
+    if (scrub && (!m || videoSigOf(m) !== scrub.key)) finishScrub(false);
+    if (searchOpen && videoSigOf(m) !== searchMediaSig) {
+      searchMediaSig = videoSigOf(m);
+      searchResults.replaceChildren();
+      searchStatus.textContent = 'Video changed — search again.';
+    }
     const v = m?.video || null;
     shell.classList.toggle('is-playing', !!m?.playing);
     shell.classList.toggle('is-idle', !m || !!m.idle);
@@ -564,30 +581,47 @@ function mountVideoRemote(container, options = {}) {
     if (!m || !(m.durMs > 0) || !m.canSeek) return;
     e.preventDefault();
     try { bar.setPointerCapture(e.pointerId); } catch {}
-    scrub = { id: e.pointerId, ms: msFromClientX(e.clientX, m) };
+    scrub = { id: e.pointerId, ms: msFromClientX(e.clientX, m), key: videoSigOf(m) };
     bar.classList.add('scrubbing');
     paintProgress(m, scrub.ms);
   });
   bar.addEventListener('pointermove', (e) => {
     if (!scrub || scrub.id !== e.pointerId) return;
     const m = cur();
-    if (!m || !(m.durMs > 0)) return;
+    if (!m || !(m.durMs > 0) || videoSigOf(m) !== scrub.key) { finishScrub(false); return; }
     scrub.ms = msFromClientX(e.clientX, m);
     paintProgress(m, scrub.ms);
   });
   const finishScrub = (commit) => {
     if (!scrub) return;
-    const ms = scrub.ms;
+    const { ms, key } = scrub;
     scrub = null;
     bar.classList.remove('scrubbing');
     const m = cur();
-    if (!commit || !m || !(m.durMs > 0) || !m.canSeek) return;
+    if (!commit || !m || !(m.durMs > 0) || !m.canSeek || videoSigOf(m) !== key) return;
     haptic();
     seekMedia(ms, m);
     api(`/media/seek?ms=${ms}`, 'POST').catch(() => {});
   };
   bar.addEventListener('pointerup', (e) => { if (scrub?.id === e.pointerId) finishScrub(true); });
   bar.addEventListener('pointercancel', (e) => { if (scrub?.id === e.pointerId) finishScrub(false); });
+  bar.addEventListener('keydown', (e) => {
+    const m = cur();
+    if (!m || !(m.durMs > 0) || !m.canSeek) return;
+    const step = e.shiftKey ? 30_000 : 10_000;
+    let next = null;
+    if (e.key === 'ArrowLeft') next = Math.max(0, Math.round(mediaPosMs(m) - step));
+    else if (e.key === 'ArrowRight') next = Math.min(m.durMs, Math.round(mediaPosMs(m) + step));
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = m.durMs;
+    if (next == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    haptic();
+    seekMedia(next, m);
+    paintProgress(m, next);
+    api(`/media/seek?ms=${next}`, 'POST').catch(() => {});
+  });
 
   // Transport controls
   resumeGo.addEventListener('click', async () => {
@@ -678,7 +712,9 @@ function mountVideoRemote(container, options = {}) {
     volSlider.style.setProperty('--p', `${level}%`);
     volVal.textContent = `${level}%`;
     clearTimeout(volTimer);
+    const targetApp = perApp ? (cur()?.app ?? '') : '';
     volTimer = setTimeout(() => {
+      if (perApp && (cur()?.app ?? '') !== targetApp) return;
       api(`${perApp ? '/media/volume' : '/volume'}?level=${level}`, 'POST').catch(() => {});
     }, 100);
   });
@@ -719,6 +755,7 @@ function mountVideoRemote(container, options = {}) {
     syncDrawerVisibility();
     if (open) {
       const m = cur();
+      searchMediaSig = videoSigOf(m);
       const v = m?.video;
       searchInput.value = v?.title || m?.title || '';
       seasonInput.value = v?.season != null ? String(v.season) : '';
@@ -905,6 +942,8 @@ function mountVideoRemote(container, options = {}) {
     if (q.length < 2) { searchStatus.textContent = 'Type at least 2 characters.'; return; }
     const s = seasonInput.value.trim();
     const ep = epInput.value.trim();
+    const boundSig = videoSigOf(cur());
+    searchMediaSig = boundSig;
     searchStatus.textContent = 'Searching IMDb & TVMaze…';
     searchResults.replaceChildren();
     try {
@@ -912,6 +951,10 @@ function mountVideoRemote(container, options = {}) {
       if (s !== '') params.set('season', s);
       if (ep !== '') params.set('episode', ep);
       const res = await api(`/media/video-search?${params.toString()}`, 'GET', 20_000);
+      if (videoSigOf(cur()) !== boundSig) {
+        searchStatus.textContent = 'Video changed — search again.';
+        return;
+      }
       const items = Array.isArray(res?.results) ? res.results : [];
       if (!items.length) { searchStatus.textContent = 'No matches found.'; return; }
       searchStatus.textContent = `${items.length} match${items.length === 1 ? '' : 'es'} — tap one to apply`;
@@ -939,6 +982,11 @@ function mountVideoRemote(container, options = {}) {
         row.append(thumb, info);
         row.addEventListener('click', async () => {
           haptic();
+          if (videoSigOf(cur()) !== boundSig) {
+            searchResults.replaceChildren();
+            searchStatus.textContent = 'Video changed — search again.';
+            return;
+          }
           searchStatus.textContent = 'Applying match & fetching poster…';
           try {
             const payload = {
@@ -949,7 +997,6 @@ function mountVideoRemote(container, options = {}) {
               year: item.year || null,
               season: s !== '' ? Number(s) : null,
               episode: ep !== '' ? Number(ep) : null,
-              posterUrl: item.posterUrl || null,
               posterArtId: item.posterArtId || 0,
             };
             const applied = await postJson('/media/video-select', payload, 20_000);
@@ -974,6 +1021,11 @@ function mountVideoRemote(container, options = {}) {
 
   autoBtn.addEventListener('click', async () => {
     haptic();
+    if (videoSigOf(cur()) !== searchMediaSig) {
+      searchResults.replaceChildren();
+      searchStatus.textContent = 'Video changed — reopen search to reset.';
+      return;
+    }
     try {
       const res = await postJson('/media/video-select', { reset: true }, 10_000);
       if (res?.media) setMediaState(res.media);
@@ -985,11 +1037,17 @@ function mountVideoRemote(container, options = {}) {
 
   musicBtn.addEventListener('click', async () => {
     haptic();
+    if (videoSigOf(cur()) !== searchMediaSig) {
+      searchResults.replaceChildren();
+      searchStatus.textContent = 'Video changed — reopen search to change.';
+      return;
+    }
     try {
       const res = await postJson('/media/video-select', { kindOverride: 'music' }, 10_000);
       if (res?.media) setMediaState(res.media);
       emit('state');
-      dismiss();
+      if (embedded) toggleSearch(false);
+      else dismiss();
       switchToMusicLyrics();
     } catch { toast('Could not update'); }
   });
@@ -1002,12 +1060,12 @@ function mountVideoRemote(container, options = {}) {
       if (mNow && !mNow.idle && mNow.mediaKind === 'video') dismissedVideoSig = videoSigOf(mNow);
     }
     if (embedded) {
-      if (embeddedCtl?.root === backdrop) embeddedCtl = null;
+      if (pageId && embeddedCtls.get(pageId)?.root === backdrop) embeddedCtls.delete(pageId);
     } else {
       activeOverlay = null;
       activeOverlayCtl = null;
       document.body.classList.remove('pb-video-open');
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     }
     clearInterval(timer);
     clearTimeout(volTimer);
@@ -1021,6 +1079,7 @@ function mountVideoRemote(container, options = {}) {
     if (embedded) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       if (searchOpen) toggleSearch(false);
       else if (historyOpen) toggleHistory(false);
       else dismiss(true);
@@ -1045,9 +1104,9 @@ function mountVideoRemote(container, options = {}) {
 
   if (embedded) {
     container.replaceChildren(backdrop);
-    embeddedCtl = ctl;
+    if (pageId) embeddedCtls.set(pageId, ctl);
   } else {
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     document.body.classList.add('pb-video-open');
     container.append(backdrop);
     activeOverlay = backdrop;
@@ -1061,12 +1120,12 @@ function mountVideoRemote(container, options = {}) {
 }
 
 W['video-player'] = {
-  needs: ['state', 'tick'],
+  needs: ['media', 'state', 'tick'],
   bare: true,
   icon: '🎬',
   create(box, ctx) {
     const perApp = ctx?.w?.options?.volume !== false;
-    const ctl = mountVideoRemote(box, { embedded: true, perApp });
+    const ctl = mountVideoRemote(box, { embedded: true, perApp, pageId: ctx?.page?.id || null });
     return {
       update() { ctl.paint(); },
       destroy() { ctl.destroy(); },

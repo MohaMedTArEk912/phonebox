@@ -239,7 +239,7 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
      * One switch for the app, read on every use so every AgentLink instance sees a change.
      */
     var autoSearch: Boolean
-        get() = prefs.getBoolean(AUTO_SEARCH, true)
+        get() = prefs.getBoolean(AUTO_SEARCH, false)
         set(on) { prefs.edit().putBoolean(AUTO_SEARCH, on).apply() }
 
     /**

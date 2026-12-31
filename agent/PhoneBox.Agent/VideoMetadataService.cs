@@ -48,7 +48,9 @@ public sealed partial class VideoMetadataService : IDisposable
 
     private readonly ILogger<VideoMetadataService> _log;
     private readonly VideoProgressStore? _progress;
+    private readonly ConfigStore? _config;
     private readonly HttpClient _http;
+    private readonly HttpClient _posterHttp;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, (VideoMetadata Meta, long Until, long LastUsed)> _cache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task> _pending = new(StringComparer.Ordinal);
@@ -56,12 +58,24 @@ public sealed partial class VideoMetadataService : IDisposable
     private readonly Dictionary<int, (AlbumArt Art, long LastUsed)> _posters = [];
     private int _nextArtId = FirstArtId;
 
+    private static readonly HashSet<string> AllowedPosterHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "m.media-amazon.com",
+        "static.tvmaze.com",
+        "is1-ssl.mzstatic.com",
+        "is2-ssl.mzstatic.com",
+        "is3-ssl.mzstatic.com",
+        "is4-ssl.mzstatic.com",
+        "is5-ssl.mzstatic.com",
+    };
+
     private sealed record MediaOverride(string? KindOverride, VideoMetadata? ManualMeta);
 
-    public VideoMetadataService(ILogger<VideoMetadataService> log, VideoProgressStore? progress = null, HttpMessageHandler? handler = null)
+    public VideoMetadataService(ILogger<VideoMetadataService> log, VideoProgressStore? progress = null, ConfigStore? config = null, HttpMessageHandler? handler = null)
     {
         _log = log;
         _progress = progress;
+        _config = config;
         _http = new HttpClient(handler ?? new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
@@ -71,7 +85,17 @@ public sealed partial class VideoMetadataService : IDisposable
         {
             Timeout = TimeSpan.FromSeconds(15),
         };
+        _posterHttp = new HttpClient(handler ?? new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"PhoneBox/{AppPaths.Version} (+https://github.com/ersinkoc/phonebox)");
+        _posterHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"PhoneBox/{AppPaths.Version} (+https://github.com/ersinkoc/phonebox)");
     }
 
     public AlbumArt? Art(int id)
@@ -131,9 +155,12 @@ public sealed partial class VideoMetadataService : IDisposable
             };
         }
 
+        var historyOn = _config is not null && VideoProgressStore.HistoryAllowed(_config.Get());
+        var metadataOn = _config is not null && VideoProgressStore.MetadataAllowed(_config.Get());
+
         if (snap.MediaKind != "video")
         {
-            _progress?.Observe(null);
+            if (historyOn) _progress?.Observe(null);
             return snap;
         }
 
@@ -141,7 +168,7 @@ public sealed partial class VideoMetadataService : IDisposable
         var activeEntry = _progress?.GetActiveEntry(snap);
         if (ov?.ManualMeta is { } pinned)
         {
-            var offerPinned = _progress?.Observe(snap, parsed, pinned);
+            var offerPinned = historyOn ? _progress?.Observe(snap, parsed, pinned) : null;
             activeEntry = _progress?.GetActiveEntry(snap) ?? activeEntry;
             return snap with
             {
@@ -156,8 +183,9 @@ public sealed partial class VideoMetadataService : IDisposable
             };
         }
 
+        var lookupAllowed = parsed.ShouldLookupOnline && metadataOn;
         var local = new VideoMetadata(
-            Status: parsed.ShouldLookupOnline ? "loading" : "local",
+            Status: lookupAllowed ? "loading" : "local",
             Kind: parsed.VideoKind,
             Title: parsed.CleanTitle,
             EpisodeTitle: parsed.EpisodeHint,
@@ -167,9 +195,9 @@ public sealed partial class VideoMetadataService : IDisposable
             Source: "Normalized",
             RawTitle: snap.Title);
 
-        if (!parsed.ShouldLookupOnline)
+        if (!lookupAllowed)
         {
-            var offerLocal = _progress?.Observe(snap, parsed, local);
+            var offerLocal = historyOn ? _progress?.Observe(snap, parsed, local) : null;
             activeEntry = _progress?.GetActiveEntry(snap) ?? activeEntry;
             return snap with
             {
@@ -190,7 +218,7 @@ public sealed partial class VideoMetadataService : IDisposable
             if (_cache.TryGetValue(lKey, out var hit) && hit.Until > now)
             {
                 _cache[lKey] = (hit.Meta, hit.Until, now);
-                var offerHit = _progress?.Observe(snap, parsed, hit.Meta);
+                var offerHit = historyOn ? _progress?.Observe(snap, parsed, hit.Meta) : null;
                 activeEntry = _progress?.GetActiveEntry(snap) ?? activeEntry;
                 return snap with
                 {
@@ -220,7 +248,7 @@ public sealed partial class VideoMetadataService : IDisposable
             }
         }
 
-        var offerPending = _progress?.Observe(snap, parsed, local);
+        var offerPending = historyOn ? _progress?.Observe(snap, parsed, local) : null;
         activeEntry = _progress?.GetActiveEntry(snap) ?? activeEntry;
         return snap with
         {
@@ -583,9 +611,8 @@ public sealed partial class VideoMetadataService : IDisposable
 
         if (meta is null)
         {
-            var artId = req.PosterArtId > 0 && Art(req.PosterArtId) is not null
-                ? req.PosterArtId
-                : (!string.IsNullOrWhiteSpace(req.PosterUrl) ? await DownloadPosterAsync(req.PosterUrl, ct) : 0);
+            // Never download arbitrary caller-supplied PosterUrl (SSRF guard): reuse only agent-cached PosterArtId.
+            var artId = req.PosterArtId > 0 && Art(req.PosterArtId) is not null ? req.PosterArtId : 0;
             meta = new VideoMetadata(
                 Status: "ok",
                 Kind: isSeriesOrEp ? (req.Episode is > 0 ? "episode" : "series") : "movie",
@@ -784,11 +811,11 @@ public sealed partial class VideoMetadataService : IDisposable
 
     private async Task<int> DownloadPosterAsync(string url, CancellationToken ct)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https")
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || !AllowedPosterHosts.Contains(uri.Host))
             return 0;
         try
         {
-            using var res = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var res = await _posterHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!res.IsSuccessStatusCode) return 0;
             if (res.Content.Headers.ContentLength is > MaxPosterBytes) return 0;
             await using var stream = await res.Content.ReadAsStreamAsync(ct);
@@ -908,5 +935,9 @@ public sealed partial class VideoMetadataService : IDisposable
     [GeneratedRegex("<[^>]+>")]
     private static partial Regex HtmlTagRx();
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _http.Dispose();
+        _posterHttp.Dispose();
+    }
 }
