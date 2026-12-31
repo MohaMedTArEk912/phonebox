@@ -147,6 +147,7 @@ builder.Services.AddSingleton(sp => new IosUsbBridge(
     sp.GetRequiredService<ILogger<IosUsbBridge>>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<IosUsbBridge>());
 builder.Services.AddSingleton<SpotifyControl>();
+builder.Services.AddSingleton<SpotifyCanvasService>();
 MicrosoftTodo.ConfigureProtection(builder.Services);
 builder.Services.AddSingleton(sp => new MicrosoftTodo(configPath + ".todo-read",
     sp.GetRequiredService<IDataProtectionProvider>().CreateProtector("PhoneBox.MicrosoftTodo.Read"),
@@ -1465,10 +1466,20 @@ if (Environment.GetEnvironmentVariable("PHONEBOX_CANVAS_API_URL")?.Trim() is { L
 {
     canvasApiTemplate = customCanvasUrl;
 }
-app.MapGet("/api/lyrics-studio/canvas/{id}", async (string id, HttpResponse response, CancellationToken ct) =>
+app.MapGet("/api/controls/spotify/canvas-test", async (string? trackId, HttpRequest req, SpotifyCanvasService canvasService, CancellationToken ct) =>
+{
+    if (req.HttpContext.Connection.LocalPort != Port) return Results.NotFound();
+    return Results.Json(await canvasService.TestAsync(trackId, ct));
+});
+app.MapGet("/api/lyrics-studio/canvas/{id}", async (string id, SpotifyCanvasService canvasService, HttpResponse response, CancellationToken ct) =>
 {
     response.Headers.CacheControl = "no-store";
     if (id.Length != 22 || !id.All(char.IsAsciiLetterOrDigit)) return Results.BadRequest();
+    if (canvasService.HasSpDc)
+    {
+        var direct = await canvasService.GetCanvasAsync(id, ct);
+        return Results.Json(new { id, url = direct.Url, reason = direct.Reason });
+    }
     try
     {
         var canvasRequestUrl = canvasApiTemplate.Contains("{id}", StringComparison.Ordinal)

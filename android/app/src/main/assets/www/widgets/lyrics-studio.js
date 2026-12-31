@@ -333,7 +333,8 @@ function matchingTrack(song, track) {
     if (!overlap && norm(song.artist) !== norm(tArtist)) return '';
   }
   const dur = Number(track?.durationMs || track?.duration_ms || 0);
-  if (song.durMs && dur && Math.abs(song.durMs - dur) > (song.artist && tArtist && norm(tName) === norm(song.title) ? 12500 : 4000)) return '';
+  const titleMatched = norm(tName) === norm(song.title) || baseTitle(tName) === baseTitle(song.title);
+  if (song.durMs && dur && Math.abs(song.durMs - dur) > (song.artist && tArtist && titleMatched ? 12500 : 4000)) return '';
   return id;
 }
 
@@ -346,12 +347,9 @@ async function findCanvas(song, current) {
     id = matchingTrack(song, state?.current);
   }
   if (!id || !current()) return '';
-  let result;
-  if (location.hostname === 'appassets.androidplatform.net') {
+  let result = await api('/lyrics-studio/canvas/' + id, 'GET', 10000).catch(() => null);
+  if (current() && !result?.url && location.hostname === 'appassets.androidplatform.net') {
     result = await api('/lyrics-studio/device-canvas/' + id, 'GET', 8500).catch(() => null);
-  }
-  if (current() && !result?.url) {
-    result = await api('/lyrics-studio/canvas/' + id, 'GET', 8500).catch(() => null);
   }
   if (result?.id !== id || !result.url) return '';
   const url = new URL(result.url);

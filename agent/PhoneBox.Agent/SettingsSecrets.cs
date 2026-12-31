@@ -21,7 +21,7 @@ internal static class SettingsSecrets
         ("obs", "password"),
         ("discord", "clientSecret"),
         ("steam", "apiKey"),
-        ("controls", "spotifyToken"), ("controls", "spotifyRefreshToken"), ("controls", "plexToken"),
+        ("controls", "spotifyToken"), ("controls", "spotifyRefreshToken"), ("controls", "spotifySpDc"), ("controls", "plexToken"),
         ("photos", "immichKey"),
     ];
 
@@ -142,6 +142,7 @@ internal static class SettingsSecrets
         {
             controls.SpotifyToken = Or(controls.SpotifyToken, oldControls.SpotifyToken);
             controls.SpotifyRefreshToken = Or(controls.SpotifyRefreshToken, oldControls.SpotifyRefreshToken);
+            controls.SpotifySpDc = Or(controls.SpotifySpDc, oldControls.SpotifySpDc);
             controls.PlexToken = Or(controls.PlexToken, oldControls.PlexToken, SameAddress(controls.PlexUrl, oldControls.PlexUrl));
         }
         // the Immich key is never null once read, so whether the body had one decides

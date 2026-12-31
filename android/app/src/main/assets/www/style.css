@@ -5875,6 +5875,7 @@ body.page-locked:not(.page-locked-peek) #lockPeekZone { display:block; }
 .lyc-video-info { color:#ababba; font-size:11px; line-height:1.45; }
 .lyc-video-caption,.lyc-expand { position:absolute; z-index:4; bottom:8px; background:rgba(8,8,12,.86); color:#fff; border-radius:999px; font:700 11px Manrope,system-ui,sans-serif; }
 .lyc-video-caption { left:8px; padding:5px 9px; max-width:46%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border:1px solid rgba(255,255,255,.14); }
+.lyc-viewing .lyc-video-caption { bottom:54px; left:10px; }
 .lyc-expand { right:8px; z-index:8; min-height:32px; padding:0 11px; border:1px solid rgba(255,255,255,.28); display:inline-flex; align-items:center; gap:5px; }
 .w-lyrics-ctrl:not(.lyc-viewing) .ly-stage-wrap { display:none; }
 .lyc-viewing .lyc-scroll { overflow:hidden; padding:0; height:100%; }

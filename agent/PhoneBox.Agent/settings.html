@@ -9926,6 +9926,9 @@ function renderControlSettings() {
   spotify.open=spotifyOpen;
   const redirect=`http://127.0.0.1:${location.port || '8765'}/api/controls/spotify/callback`;
   const auth=h('p',{class:'hint'},t('s.cd.spotifyAuthHint'));
+  const spDcField=field('Spotify Canvas cookie (sp_dc)',c,'spotifySpDc','password');
+  const spDcInput=spDcField.querySelector('input');
+  if(spDcInput){spDcInput.autocomplete='off';spDcInput.spellcheck=false;spDcInput.placeholder='Paste sp_dc from open.spotify.com';}
   spotify.append(field(t('s.cd.clientId'),c,'spotifyClientId'),field(t('s.cd.deviceId'),c,'spotifyDevice'),auth,
     h('p',{class:'hint'},t('s.cd.registerRedirect')+' ',h('code',{class:'cmdline',id:'spotifyRedirect',title:t('s.wh.clickToCopy'),
       onclick:async(e)=>{
@@ -9947,7 +9950,24 @@ function renderControlSettings() {
     btn(t('s.cd.disconnect'),async()=>{await request('spotify/disconnect');$('spotifyResult').textContent=t('s.cd.disconnected');}),
     h('p',{class:'hint',id:'spotifyResult','aria-live':'polite'}),
     // library widget needs a reconnect (#1283)
-    h('p',{class:'hint',id:'spotifyLibraryNote',hidden:true},t('s.cd.spotifyLibraryReconnect')));
+    h('p',{class:'hint',id:'spotifyLibraryNote',hidden:true},t('s.cd.spotifyLibraryReconnect')),
+    spDcField,
+    h('p',{class:'hint'},'Direct Spotify Canvas lookup (no third-party server): open open.spotify.com → F12 → Application → Cookies → copy sp_dc. Stored locally on this PC only.'),
+    btn('Test Canvas',async()=>{
+      spotifyOpen=true;
+      if(!await save())return;
+      const slot=$('spotifyCanvasResult');
+      if(slot)slot.textContent='Testing Spotify Canvas…';
+      try{
+        const j=await request('spotify/canvas-test','GET');
+        const out=$('spotifyCanvasResult');
+        if(out)out.textContent=j.ok?'Canvas ready ✓ (direct Spotify lookup working)':(j.error||'Canvas test failed');
+      }catch(e){
+        const out=$('spotifyCanvasResult');
+        if(out)out.textContent=e?.message||'Canvas test failed';
+      }
+    }),
+    h('p',{class:'hint',id:'spotifyCanvasResult','aria-live':'polite'}));
   root.append(spotify);
   // Smart Stack children count too, like the agent's Widgets(enabledPagesOnly)
   const kids=w=>{ if(w.type!=='stack') return []; let a=w.options?.widgets; if(typeof a==='string') try{ a=JSON.parse(a); }catch(e){ a=[]; }
