@@ -6,40 +6,21 @@ does not download dependencies or require an Android device or test framework.
 import argparse
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
+
+from kotlin_compiler import cached_kotlin_classpaths
 
 ROOT = Path(__file__).resolve().parents[1]
-NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["prove", "verify", "prove-open-cleanup", "verify-open-cleanup"], default="verify")
     args = parser.parse_args()
-    version = re.search(r'kotlin.android"\) version "([^"]+)"', (ROOT / "android/build.gradle.kts").read_text())[1]
-    cache = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle")) / "caches/modules-2/files-2.1"
-
-    def artifact(group, name, ver, ext="jar"):
-        matches = list((cache / group / name / ver).glob(f"*/{name}-{ver}.{ext}"))
-        if not matches:
-            raise SystemExit(f"Missing cached {group}:{name}:{ver}; run the Android Gradle build first")
-        return matches[0]
-
-    compiler = artifact("org.jetbrains.kotlin", "kotlin-compiler-embeddable", version)
-    pom = ET.parse(artifact("org.jetbrains.kotlin", "kotlin-compiler-embeddable", version, "pom"))
-    dependencies = [artifact(*(dep.findtext("m:" + key, namespaces=NS) for key in ["groupId", "artifactId", "version"]))
-                    for dep in pom.findall("m:dependencies/m:dependency", NS)]
-    stdlib = artifact("org.jetbrains.kotlin", "kotlin-stdlib", version)
-    annotations = sorted((cache / "org.jetbrains/annotations").glob("*/*/annotations-*.jar"))
-    if not annotations:
-        raise SystemExit("Missing cached JetBrains annotations; run the Android Gradle build first")
-    classpath = os.pathsep.join(map(str, [stdlib, annotations[-1]]))
+    compiler_cp, classpath = cached_kotlin_classpaths(ROOT)
     # Keep the compiled evidence; the audit workflow retains its artifacts.
     output = Path(tempfile.mkdtemp(prefix="phonebox-stream-check-"))
-    compiler_cp = os.pathsep.join(map(str, [compiler, *dependencies, annotations[-1]]))
     sources = [ROOT / "android/app/src/main/java/net/oxog/phonebox/deskpanel/AgentStream.kt",
                ROOT / "tools/kotlin-tests/AgentLink.kt", ROOT / "tools/kotlin-tests/AgentStreamChecks.kt"]
     subprocess.run(["java", "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",

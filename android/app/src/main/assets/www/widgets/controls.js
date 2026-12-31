@@ -1,5 +1,6 @@
 import { API, PREVIEW, PANEL_HEADERS, api, applyState, bridge, buzz, curPage, D, dimmed, eInk, emojiIcon, evSeq, fmtTime, h, en, haptic, icon, idle, invalidatePhoneAudio, online, phoneAudio, phoneVolume, loadPanelPicture, nightOn, pages, toast, store, scrollBehavior, t, tp, tpv, clockNow } from '../main.js';
 import { W } from '../registry.js';
+import { spotifyPanel } from './spotify-panel.js';
 import { wholeTitle } from './helpers.js';
 import { trackpadLink } from './trackpad-link.js';
 
@@ -96,12 +97,34 @@ function slider(label, send, max = 100, followFocused = false) {
   const input = h('input', 'deck-slider'); input.type = 'range'; input.min = 0; input.max = max; input.step = 1;
   input.setAttribute('aria-label', label);
   const number = h('output', 'deck-value');
-  let editing = false;
+  let editing = false, liveTimer = 0, lastSent = null;
   // the track's filled part (style.css reads --p); min and max may be changed by the caller after creation
   const fill = () => { const lo = +input.min || 0, hi = +input.max || 100; input.style.setProperty('--p', (hi > lo ? Math.max(0, Math.min(100, (input.value - lo) / (hi - lo) * 100)) : 0) + '%'); };
-  input.onpointerdown = () => { editing = true; };
-  input.oninput = () => { number.textContent = input.value; fill(); };
-  input.onchange = async () => { editing = false; try { await send(+input.value); } catch (e) { fail(e); } };
+  const stopPager = (e) => e.stopPropagation();
+  input.addEventListener('touchstart', stopPager, { passive: true });
+  input.addEventListener('touchmove', stopPager, { passive: true });
+  input.onpointerdown = (e) => { e.stopPropagation(); editing = true; };
+  input.oninput = () => {
+    number.textContent = input.value;
+    fill();
+    // Send live updates while dragging (throttled ~90ms) so mixer faders respond in real time
+    if (!liveTimer) {
+      liveTimer = setTimeout(async () => {
+        liveTimer = 0;
+        const v = +input.value;
+        if (v === lastSent) return;
+        lastSent = v;
+        try { await send(v); } catch (_) {}
+      }, 90);
+    }
+  };
+  input.onchange = async () => {
+    editing = false;
+    clearTimeout(liveTimer); liveTimer = 0;
+    const v = +input.value;
+    lastSent = v;
+    try { await send(v); } catch (e) { fail(e); }
+  };
   // a touch that does not move the fader sends no "change": the fader must follow the computer again afterwards
   input.onpointerup = input.onpointercancel = input.onlostpointercapture = input.onblur = () => { editing = false; };
   return { input, number, set(value) { if (!editing && (followFocused || document.activeElement !== input)) input.value = String(value); number.textContent = String(editing ? input.value : value); fill(); } };
@@ -274,7 +297,211 @@ function chooseAppOutput(box, row, outputs, widget) {
   dialog.showModal();
 }
 
+function mixerAppIconSvg(name, isMaster) {
+  if (isMaster) {
+    return '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
+  }
+  const n = String(name || '').toLowerCase();
+  if (n.includes('spotify')) {
+    return '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M8 9.6c2.7-.8 5.9-.6 8.3.8M8.6 12.8c2.2-.6 4.8-.4 6.8.7M9.3 15.8c1.6-.4 3.5-.3 5 .5"/></svg>';
+  }
+  if (n.includes('discord')) {
+    return '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12a1 1 0 1 0 0 .01M15 12a1 1 0 1 0 0 .01"/><path d="M7.5 7.5c3.5-1 5.5-1 9 0M7 16.5c3.5 1 6.5 1 10 0M15.5 17c0 1 1.5 3 2 3 1.5 0 2.833-1.667 3.5-3 .667-1.667.5-5.833-1.5-11.5-1.457-1.015-3-1.34-4.5-1.5l-1 2.5M8.5 17c0 1-1.356 3-1.832 3-1.429 0-2.698-1.667-3.333-3-.635-1.667-.476-5.833 1.428-11.5C6.151 4.485 7.545 4.16 9 4l1 2.5"/></svg>';
+  }
+  if (n.includes('steam')) {
+    return '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="15" cy="9" r="3"/><circle cx="7" cy="17" r="2.5"/><path d="M12.5 11.2L8.8 14.9M3 13l3.2 2.2"/></svg>';
+  }
+  if (n.includes('chrome') || n.includes('brave') || n.includes('edge') || n.includes('firefox') || n.includes('opera')) {
+    return '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg>';
+  }
+  if (n.includes('system')) {
+    return '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>';
+  }
+  if (n.includes('phonebox')) {
+    return '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="10" y1="18" x2="14" y2="18"/></svg>';
+  }
+  const initials = String(name || '?').replace(/[^A-Za-z0-9 ]/g, '').trim().split(/\s+/).map(s => s[0]).join('').slice(0, 2).toUpperCase() || '?';
+  return `<span class="smx-mono">${initials}</span>`;
+}
+
+function studioMixerView(box, options) {
+  box.classList.add('w-studio-mixer');
+  const count = h('span', 'smx-count');
+  const header = h('div', 'smx-header', h('strong', '', 'Mixer'), count,
+    h('span', 'smx-hint', 'Tap an icon to mute'));
+  const strip = h('div', 'smx-strip');
+  box.append(header, strip);
+  const cols = new Map();
+
+  function makeColumn(key, kind, isMaster) {
+    const iconBtn = document.createElement('button');
+    iconBtn.type = 'button';
+    iconBtn.className = 'smx-ico' + (isMaster ? ' master' : '');
+    const iconRing = h('div', 'smx-ico-ring', iconBtn);
+    const label = h('div', 'smx-name');
+    const badge = h('div', 'smx-val');
+    const fill = h('div', 'smx-fill');
+    const thumb = h('div', 'smx-thumb', h('i'));
+    const rail = h('div', 'smx-rail', fill, thumb);
+    const track = h('div', 'smx-track', rail);
+    track.tabIndex = 0;
+    track.setAttribute('role', 'slider');
+    track.setAttribute('aria-orientation', 'vertical');
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    const col = h('div', 'smx-col' + (isMaster ? ' is-master' : ''), iconRing, label, track, badge);
+
+    const state = {
+      key, kind, isMaster, col, iconBtn, label, badge, fill, thumb, track,
+      item: null, dragging: false, val: 100, muted: false, lastSend: 0, timer: 0,
+    };
+
+    const paintVisual = (v, m) => {
+      const pct = Math.max(0, Math.min(100, Math.round(v)));
+      state.val = pct;
+      state.muted = !!m;
+      col.classList.toggle('muted', !!m);
+      iconBtn.setAttribute('aria-pressed', String(!!m));
+      badge.textContent = pct + '%';
+      track.setAttribute('aria-valuenow', String(pct));
+      track.setAttribute('aria-valuetext', m ? pct + '%, muted' : pct + '%');
+      fill.style.height = thumb.style.bottom = pct + '%';
+    };
+
+    iconBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    iconBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!state.item) return;
+      clearTimeout(state.timer);
+      const nextMute = !state.muted;
+      paintVisual(state.val, nextMute);
+      deckCommand(kind, { id: state.item.id, muted: nextMute }).catch(fail);
+    });
+
+    const pctFromEvent = (e) => {
+      const rect = rail.getBoundingClientRect();
+      if (rect.height <= 0) return state.val;
+      const ratio = 1 - (e.clientY - rect.top) / rect.height;
+      return Math.max(0, Math.min(100, Math.round(ratio * 100)));
+    };
+
+    const pushValue = (v, immediate = false) => {
+      if (!state.item) return;
+      const now = performance.now();
+      clearTimeout(state.timer);
+      const fire = () => {
+        state.lastSend = performance.now();
+        deckCommand(kind, { id: state.item.id, value: v, muted: false }).catch(fail);
+      };
+      if (immediate || now - state.lastSend >= 65) fire();
+      else state.timer = setTimeout(fire, 65);
+    };
+
+    track.addEventListener('keydown', e => {
+      const step = e.shiftKey ? 10 : 1;
+      const value = { ArrowUp: state.val + step, ArrowRight: state.val + step,
+        ArrowDown: state.val - step, ArrowLeft: state.val - step, Home: 0, End: 100 }[e.key];
+      if (typeof value !== 'number') return;
+      e.preventDefault();
+      e.stopPropagation();
+      paintVisual(value, false);
+      pushValue(state.val, true);
+    });
+    track.addEventListener('pointerdown', (e) => {
+      if (state.dragging || e.button !== 0) return;
+      state.pointer = e.pointerId;
+      e.stopPropagation();
+      e.preventDefault();
+      state.dragging = true;
+      col.classList.add('dragging');
+      try { track.setPointerCapture(e.pointerId); } catch (_) {}
+      const v = pctFromEvent(e);
+      paintVisual(v, false);
+      pushValue(v, false);
+    });
+    track.addEventListener('pointermove', (e) => {
+      if (!state.dragging || state.pointer !== e.pointerId) return;
+      e.stopPropagation();
+      const v = pctFromEvent(e);
+      if (v !== state.val || state.muted) {
+        paintVisual(v, false);
+        pushValue(v, false);
+      }
+    });
+    const endDrag = (e) => {
+      if (!state.dragging || state.pointer !== e.pointerId) return;
+      e.stopPropagation();
+      state.dragging = false;
+      col.classList.remove('dragging');
+      try { track.releasePointerCapture(e.pointerId); } catch (_) {}
+      pushValue(state.val, true);
+    };
+    track.addEventListener('pointerup', endDrag);
+    track.addEventListener('pointercancel', endDrag);
+    track.addEventListener('lostpointercapture', endDrag);
+
+    state.paintVisual = paintVisual;
+    return state;
+  }
+
+  function clearChannels(message) {
+    count.textContent = '';
+    for (const c of cols.values()) clearTimeout(c.timer);
+    cols.clear();
+    empty(strip, message);
+  }
+
+  return data => {
+    if (!data.audio?.available) { clearChannels(data.audio?.error || tp('Audio is unavailable on this computer')); return; }
+    const devices = (data.audio.devices || []).filter(d => d.direction === 'output' && !d.hidden);
+    const masterDev = devices.find(d => d.default || d.isDefault) || devices[0];
+    let sessions = (data.audio.sessions || []).filter(listed);
+    const wanted = [options.application].flat().filter(a => typeof a === 'string' && a).map(a => a.toLowerCase());
+    if (wanted.length) sessions = sessions.filter(d => [d.name, d.processName].some(n => wanted.some(w => n?.toLowerCase().includes(w))));
+
+    const list = [];
+    if (masterDev) list.push({ key: 'master:' + masterDev.id, kind: 'device', isMaster: true, item: masterDev, title: 'Master' });
+    for (const s of sessions) list.push({ key: 'app:' + s.id, kind: 'session', isMaster: false, item: s, title: s.name || s.processName || s.id });
+
+    if (!list.length) { clearChannels(tp('Start an application and play audio')); return; }
+
+    count.textContent = sessions.length + (sessions.length === 1 ? ' app' : ' apps');
+    const activeKeys = new Set();
+    const nodes = list.map(entry => {
+      activeKeys.add(entry.key);
+      let c = cols.get(entry.key);
+      if (!c) {
+        c = makeColumn(entry.key, entry.kind, entry.isMaster);
+        cols.set(entry.key, c);
+      }
+      c.item = entry.item;
+      if (c.label.textContent !== entry.title) {
+        c.label.title = c.label.textContent = entry.title;
+        c.track.setAttribute('aria-label', entry.title + ' volume');
+        c.iconBtn.setAttribute('aria-label', 'Mute ' + entry.title);
+        c.iconBtn.innerHTML = mixerAppIconSvg(entry.title, entry.isMaster);
+      }
+      if (!c.dragging) c.paintVisual(entry.item.volume ?? 100, !!entry.item.muted);
+      return c.col;
+    });
+    // Preserve focus, scroll position and pointer capture across audio polls.
+    for (const [key, c] of cols) {
+      if (activeKeys.has(key)) continue;
+      clearTimeout(c.timer);
+      c.col.remove();
+      cols.delete(key);
+    }
+    if (!strip.querySelector('.smx-col')) strip.replaceChildren(...nodes);
+    else if (!nodes.some(node => node.classList.contains('dragging'))) {
+      nodes.forEach((node, i) => {
+        if (strip.children[i] !== node) strip.insertBefore(node, strip.children[i] || null);
+      });
+    }
+  };
+}
+
 function audioView(box, options, mode, widget) {
+  if (mode === 'apps' && options.routeOutput !== true) return studioMixerView(box, options);
   const bigMic = mode === 'mic' && options.layout === 'big';
   const root = h('div', `deck-list ${options.layout === 'vertical' ? 'deck-vertical' : ''}${bigMic ? ' deck-mic-big-list' : ''}`);
   box.append(root);
@@ -1511,8 +1738,8 @@ integrationWidget('obs-transition', 'OBS transition', 'obs', (root,data,send)=>{
 integrationWidget('obs-camera', 'OBS virtual camera', 'obs', (root,data,send)=>{
   const b=button(data.cameraActive?tp('Stop virtual camera'):tp('Start virtual camera'),()=>send('camera'));b.disabled=!data.cameraAvailable;root.append(b);
 }, (d) => [d.connected, d.error, d.cameraAvailable, d.cameraActive]);
-// Spotify's image server only (the agent passes nothing else); the phone loads covers itself while the option is on.
-const SPOTIFY_COVER = /^https:\/\/i\.scdn\.co\/image\/[A-Za-z0-9]+$/;
+// Spotify's image servers only (the agent passes nothing else); the phone loads covers itself while the option is on.
+const SPOTIFY_COVER = /^https:\/\/(?:i\.scdn\.co|mosaic\.scdn\.co|[a-z0-9-]+\.spotifycdn\.com)\/[A-Za-z0-9/_-]+$/;
 function spotifyCover(url, o) {
   if (o.covers === false) return null; // no cover column at all: more room for the titles
   const c = h('span','sq-cover');
@@ -1625,17 +1852,20 @@ const spotifyLibraryText = text => ({
   'Spotify lists the tracks only of playlists you own or collaborate on': t('w.spl.notOwn'),
   'That item is no longer available; refresh the list': t('w.spl.gone'),
 })[text] || text;
-W['spotify-library'] = { needs: ['tick'], create(box, {o}) {
+// Preserve the selected collection and reading position when rotation rebuilds the grid.
+let spotifyView;
+W['spotify-library'] = { needs: ['tick'], create(box, {o, page: hostPage, w}) {
+  if (o.sharedPanel) return spotifyPanel(box, hostPage, w);
   box.classList.add('control-deck'); box.append(h('div', 'w-title', o.title || en('Spotify library')));
   const tabs = h('div', 'spl-tabs'), root = h('div', 'deck-list sq'); box.append(tabs, root);
-  let alive = true, view = 'playlists', playlist = null, items = [], page = 0, more = false, note = '', stamp = 0, wait = 0, shownAt = 0, seq = 0;
-  const tab = (name, label) => { const b = button(label, () => { playlist = null; open(name); }); tabs.append(b); return [name, b]; };
-  const tabButtons = [tab('playlists', t('w.spl.playlists')), tab('liked', t('w.spl.liked'))];
+  let alive = true, view = 'playlists', collection = null, collectionKind = '', items = [], page = 0, more = false, note = '', stamp = 0, wait = 0, shownAt = 0, seq = 0;
+  const tab = (name, label) => { const b = button(label, () => { collection = null; collectionKind = ''; open(name); }); tabs.append(b); return [name, b]; };
+  const tabButtons = [tab('playlists', t('w.spl.playlists')), tab('albums', tp('Albums')), tab('liked', t('w.spl.liked'))];
   const text = item => h('div', 'sq-txt', h('div', 'sq-name', item.name || ''), item.artist ? h('div', 'sq-artist', item.artist) : null);
   const play = (action, args) => { haptic(); integrationCommand('spotify/action/' + action, args).catch(e => toast(spotifyLibraryText(e?.message) || tp('The computer did not answer'), 'err')); };
   const query = n => {
-    const q = new URLSearchParams({ view: playlist ? 'playlist' : view, page: String(n) });
-    if (playlist) q.set('id', playlist.id);
+    const q = new URLSearchParams({ view: collection ? collectionKind : view, page: String(n) });
+    if (collection) q.set('id', collection.id);
     return api('/controls/spotify/library?' + q, 'GET', 20000);
   };
   // again: reload pages 0..next in place, so the list stays as it is
@@ -1662,28 +1892,37 @@ W['spotify-library'] = { needs: ['tick'], create(box, {o}) {
   }
   function open(name) { view = name; items = []; page = 0; more = false; note = ''; root.replaceChildren(); render(); load(0); }
   function render() {
-    for (const [name, b] of tabButtons) b.classList.toggle('selected', !playlist && name === view);
+    for (const [name, b] of tabButtons) b.classList.toggle('selected', !collection && name === view);
     const nodes = [];
-    if (playlist) {
-      const back = h('button', 'sq-item spl-back', h('span', 'spl-arrow', '‹'), text(playlist));
-      back.type = 'button'; back.setAttribute('aria-label', t('w.spl.back')); back.onclick = () => { playlist = null; open('playlists'); };
-      nodes.push(back, button(t('w.spl.playAll'), () => play('play-playlist', { id: playlist.id })));
+    if (collection) {
+      const back = h('button', 'sq-item spl-back', h('span', 'spl-arrow', '‹'), spotifyCover(collection.image, o), text(collection));
+      back.type = 'button'; back.setAttribute('aria-label', t('w.spl.back')); back.onclick = () => { const prev = collectionKind === 'album' ? 'albums' : 'playlists'; collection = null; collectionKind = ''; open(prev); };
+      nodes.push(back, button(t('w.spl.playAll'), () => play('play-playlist', { id: collection.id })));
     }
     if (note || !items.length) nodes.push(h('div', 'deck-empty', note || t('w.spl.empty')));
     for (const item of items) {
-      const b = h('button', 'sq-item', spotifyCover(item.image, o), text(item));
+      const b = h('button', 'sq-item', spotifyCover(item.image || (collectionKind === 'album' ? collection?.image : ''), o), text(item));
       b.type = 'button'; b.setAttribute('aria-label', item.name + (item.artist ? ' · ' + item.artist : ''));
-      // tap a playlist to open it, a track to play it
-      b.onclick = view === 'playlists' && !playlist ? () => { haptic(); playlist = item; open('playlists'); }
-        : () => play('play-track', playlist ? { id: item.id, playlist: playlist.id } : { id: item.id });
+      // tap a playlist or album to open it, a track to play it
+      b.onclick = (view === 'playlists' || view === 'albums') && !collection
+        ? () => { haptic(); collection = item; collectionKind = view === 'albums' ? 'album' : 'playlist'; open(view); }
+        : () => play('play-track', collection ? { id: item.id, playlist: collection.id } : { id: item.id });
       nodes.push(b);
     }
     if (more) { const m = button(t('w.spl.more'), () => load(page + 1)); m.classList.add('spl-more'); nodes.push(m); }
     root.replaceChildren(...nodes);
   }
-  open('playlists');
+  const saved = spotifyView;
+  if (saved) {
+    collection = saved.collection;
+    collectionKind = saved.collectionKind;
+    view = saved.view;
+    load(saved.page, true).then(() => {
+      if (alive && view === saved.view && collection === saved.collection) root.scrollTop = saved.top;
+    });
+  } else open('playlists');
   // retry errors (10-60 s), reread a shown list every 10 min so taps stay inside the agent's 15 min window
-  return { update() { if (alive && wait && Date.now() - stamp > wait) load(page, true); }, destroy() { alive = false; } };
+  return { update() { if (alive && wait && Date.now() - stamp > wait) load(page, true); }, destroy() { spotifyView = { view, collection, collectionKind, page, top: root.scrollTop }; alive = false; } };
 } };
 integrationWidget('media-favorites', 'Spotify favorites', 'spotify/state', (root,data,send)=>{
   root.append(h('div','deck-track',data.current?.name || t('w.nothingPlaying')),h('div','deck-caption',data.current?.artist || ''));

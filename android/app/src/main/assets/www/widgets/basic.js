@@ -1,4 +1,5 @@
-import { $, dayReady, dayTime, dayToday, API, D, LEVEL_COLOR, alarmWake, isWorkBuddyApproval, approvals, lightOf, phoneMediaArt, phoneMediaControl, phoneMediaPlayers, phoneMediaPlayerIcon, selectPhoneMediaPlayer, openPhoneMediaPlayer, setPhoneMediaPlayerOrder, phoneAudio, phoneMute, phoneVolume, resolveMedia, setMediaChoice, LOCALE, mediaHtml, METRICS, metricOf, PANEL_HEADERS, PREVIEW, Q_STYLE, providerLogo, S_ORDER, scrollBehavior, agentClock, ago, api, bridge, averageColor, buildLayout, buzz, cfg, chime, cfgVersion, chart, whiteChartDash, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, clockPeriod, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, gotoProcesses, gpuMem, gpusOf, h, en, haptic, hasProcessesPage, hist, hour12, icon, idle, keyButton, setKeyFace, labelled, levelOf, linkGitHubPullRequest, mediaPosMs, metricText, online, openSheet, paceInfo, pad, prRow, pushIsOn, pushView, quotaProviders, quotaWanted, hiddenAccountsFor, r1, swapGb, registerProcessesSorter, renderStatus, ringSvg, setArtColor, releaseArt, configMark, configReadSince, loadConfig, localWriteStored, setMediaState, setVolDragging, shortDur, shortGpu, cpuModel, cpuSensors, degText, gpuFan, gpuPower, store, t, tick, toast, toolTitle, volDragging, wxBlock, wxDeg, wxIcon, emo, rich, tp, tpv, quotaText, providersFor, pages, curPage, mainCount, gotoPageRef, tapPlayPause, endPlayHold, seekMedia, notePic, wallNow, clockNow, noteColour, noteTellers, notesChanged, markNotesRead, nightOn, dimmed, setText, boxOf } from '../main.js';
+import { createVoiceControls } from '../voice-input.js';
+import { $, dayReady, dayTime, dayToday, API, D, LEVEL_COLOR, alarmWake, isWorkBuddyApproval, approvals, lightOf, phoneMediaArt, phoneMediaControl, phoneMediaPlayers, phoneMediaPlayerIcon, selectPhoneMediaPlayer, openPhoneMediaPlayer, setPhoneMediaPlayerOrder, phoneAudio, phoneMute, phoneVolume, resolveMedia, setMediaChoice, LOCALE, mediaHtml, METRICS, metricOf, PANEL_HEADERS, PREVIEW, Q_STYLE, providerLogo, S_ORDER, scrollBehavior, agentClock, ago, api, bridge, averageColor, buildLayout, buzz, cfg, chime, cfgVersion, chart, whiteChartDash, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, clockPeriod, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, goPage, gotoProcesses, gpuMem, gpusOf, h, en, haptic, hasProcessesPage, hist, hour12, icon, idle, isShortcutDashboard, keyButton, setKeyFace, labelled, levelOf, linkGitHubPullRequest, mediaPosMs, metricText, online, openSheet, paceInfo, pad, prRow, pushIsOn, pushView, quotaProviders, quotaWanted, hiddenAccountsFor, r1, resolvePage, swapGb, registerProcessesSorter, renderStatus, ringSvg, setArtColor, releaseArt, configMark, configReadSince, loadConfig, localWriteStored, setMediaState, setVolDragging, shortDur, shortGpu, cpuModel, cpuSensors, degText, gpuFan, gpuPower, store, t, tick, toast, toolTitle, volDragging, wxBlock, wxDeg, wxIcon, emo, rich, tp, tpv, quotaText, providersFor, pages, curPage, mainCount, gotoPageRef, tapPlayPause, endPlayHold, seekMedia, notePic, wallNow, clockNow, noteColour, noteTellers, notesChanged, markNotesRead, nightOn, dimmed, setText, boxOf } from '../main.js';
 import { W } from '../registry.js';
 import { weatherCity } from '../main.js';
 import { weekStartDay } from './time.js';
@@ -6,6 +7,8 @@ import { invalidateDeckState, deckState, listenToggleButton, isSilencingSpeakers
 import { lyricAt, lyricKeyOf, createLyricFetcher } from './lyrics.js';
 import { parseWidgets } from './stack.js';
 import { every, emptyHider, wholeTitle } from './helpers.js';
+import { openLyricsView } from './lyrics.js';
+import { openVideoRemote } from './video-remote.js';
 
 function bindProcessLink(box, sortTarget) {
   if (!hasProcessesPage()) return;
@@ -165,6 +168,9 @@ W.clock = {
     const wx = o.weather !== false ? wxBlock() : null;
     box.classList.toggle('clock-centered', o.align === 'center');
     box.classList.toggle('no-colon-blink', o.blinkColon === false);
+    const levels = h('div', 'device-levels');
+    levels.dir = 'ltr';
+    let nextLevels = 0;
     const time = h('div', 'clock', hh, colon, mm, ss, ap);
     // Side by side: the time on one side, the date and the weather on the other; with neither there is nothing to put there.
     // With the weather, the date sits above the time and the weather has its column to itself (#2276): a narrow card gives
@@ -176,8 +182,9 @@ W.clock = {
     if (side && wx) box.append(status || '', h('div', 'clock-row', h('div', 'clock-main', date || '', time), h('div', 'clock-info', wx)));
     else if (side) box.append(status || '', h('div', 'clock-row', time, h('div', 'clock-info', date)));
     else box.append(status || '', time, date || '', wx || '');
+    box.append(levels);
     // the date above the time side by side takes its height from the time, as in the stacked layout
-    box.style.setProperty('--tf', (0.84 - (status ? 0.1 : 0) - (date && (!side || wx) ? 0.11 : 0) - (wx && !side ? 0.2 : 0)).toFixed(2));
+    box.style.setProperty('--tf', (0.77 - (status ? 0.1 : 0) - (date && (!side || wx) ? 0.11 : 0) - (wx && !side ? 0.2 : 0)).toFixed(2));
     const fit = date || wx ? fitClockLines(box, date, wx) : () => {};
     // a card that changes width draws its status line again, the quota readings first: what it gave up may fit now, or
     // more may have to go (renderStatus, then fitClockStatus)
@@ -186,7 +193,12 @@ W.clock = {
       fit();
       if (status && box.clientWidth !== statusWidth) { statusWidth = box.clientWidth; status.pbStatusMark = null; renderStatus(status, o); }
     };
-    const watch = (date || wx || status) && typeof ResizeObserver === 'function' ? new ResizeObserver(() => refit()) : null;
+    let refitRaf = 0;
+    const scheduleRefit = () => {
+      if (refitRaf) return;
+      refitRaf = requestAnimationFrame(() => { refitRaf = 0; if (box.isConnected) refit(); });
+    };
+    const watch = (date || wx || status) && typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleRefit) : null;
     // the parts too: a font that arrives late, the sizes filled in for a WebView without container units (cq-units.js), a
     // longer hour or a status line's first text all change the room without changing the card. fit() decides from scratch,
     // so the size it leaves is the same the next time and this settles. Not the seconds: they would measure every second.
@@ -196,6 +208,14 @@ W.clock = {
       needs: wx ? W.clock.needs : W.clock.needs.filter((k) => k !== 'weather'),
       update(kind) {
         if (kind === 'tick') {
+          if (Date.now() >= nextLevels) {
+            nextLevels = Date.now() + 15000;
+            api('/batteries/panel', 'GET', 4000).then(d => {
+              const pct = n => Number.isFinite(n) ? n + '%' : '–';
+              levels.replaceChildren(...[['PC',d.pc],['Mi',d.mi],['iPhone',d.iphone]].map(
+                ([label,value]) => h('span', '', label + ' ' + pct(value))));
+            }).catch(() => levels.replaceChildren());
+          }
           const now = wallNow();
           const H = now.getHours(), h12 = hour12();
           setText(hh, h12 ? String(H % 12 || 12) : pad(H));
@@ -213,7 +233,7 @@ W.clock = {
         else if (status) renderStatus(status, o);
       },
       theme: () => fit(),   // another font or theme has other widths
-      destroy: () => watch?.disconnect(),
+      destroy: () => { if (refitRaf) { cancelAnimationFrame(refitRaf); refitRaf = 0; } watch?.disconnect(); },
     };
   },
 };
@@ -398,11 +418,89 @@ W.media = {
     // Several players on the computer (Chrome and Spotify, ...): swipe the cover and title sideways, or tap the "1 / 2"
     // next to the app name, to show the next one. The swipe stays on the widget: it does not turn the page.
     const top = q('.m-top'), appRow = q('.m-app');
+    const spotifyPage = () => {
+      const byName = resolvePage('spotify');
+      return byName >= 0 ? byName : pages.findIndex((p) => (p.widgets || []).some((w) => w.type === 'spotify-library'));
+    };
+    const updateSpotifyLink = () => {
+      const enabled = spotifyPage() >= 0;
+      top.tabIndex = enabled ? 0 : -1;
+      top.setAttribute('aria-disabled', String(!enabled));
+      top.setAttribute('aria-label', tp('Open Spotify library'));
+      top.style.cursor = enabled ? 'pointer' : '';
+    };
+    const openSpotify = () => {
+      const page = spotifyPage();
+      if (page < 0) return;
+      haptic();
+      goPage(page);
+    };
+    top.setAttribute('role', 'group');
+    top.setAttribute('aria-roledescription', tp('link'));
+    top.addEventListener('click', (event) => {
+      if (Date.now() < suppressClickUntil || event.target.closest('button, input, [role="slider"]')) return;
+      const m = current();
+      if (m && !m.phone && !m.idle && m.mediaKind === 'video') {
+        haptic();
+        openVideoRemote({ perApp });
+        return;
+      }
+      openSpotify();
+    });
+    top.addEventListener('keydown', (event) => {
+      if (event.target !== top || event.key !== 'Enter') return;
+      event.preventDefault();
+      const m = current();
+      if (m && !m.phone && !m.idle && m.mediaKind === 'video') {
+        haptic();
+        openVideoRemote({ perApp });
+        return;
+      }
+      openSpotify();
+    });
+    updateSpotifyLink();
+    const videoPill = h('span', 'm-video-pill');
+    videoPill.hidden = true;
+    appRow.append(videoPill);
     const counter = h('button', 'm-players');
     counter.type = 'button';
     counter.setAttribute('aria-label', t('w.upNext'));
     counter.style.cssText = 'margin-left:6px;opacity:.7;font-weight:600;cursor:pointer;padding:0 4px;background:none;border:0;color:inherit;font:inherit';
     appRow.append(counter);
+    const videoBtn = h('button', 'm-video-btn');
+    videoBtn.type = 'button';
+    videoBtn.hidden = true;
+    videoBtn.setAttribute('aria-label', 'Open video remote');
+    videoBtn.title = 'Video Remote';
+    videoBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/></svg>';
+    appRow.append(videoBtn);
+    videoBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      haptic();
+      const m = current();
+      const isVid = !!(m && !m.phone && !m.idle && m.mediaKind === 'video');
+      openVideoRemote(isVid ? { perApp } : { perApp, tab: 'history' });
+    });
+    const lyricsBtn = h('button', 'm-lyrics', icon('music'));
+    lyricsBtn.type = 'button';
+    lyricsBtn.setAttribute('aria-label', t('w.lyrics.title'));
+    lyricsBtn.title = t('w.lyrics.title');
+    appRow.append(lyricsBtn);
+    lyricsBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const permission = (cfg.pages || []).filter((p) => p.enabled !== false && p.id && Array.isArray(p.widgets))
+        .flatMap((p) => p.widgets.filter((w) => w.type === 'lyrics' && w.id && w.options?.lookup === true).map((w) => ({
+          ref: `${p.id}/${w.id}`, options: w.options || {},
+        })))[0];
+      haptic();
+      if (permission?.options.wallpaperOnly) {
+        const destination = resolvePage(permission.ref.split("/")[0]);
+        if (destination >= 0) { goPage(destination); return; }
+      }
+      openLyricsView(permission?.ref || null, permission?.options || {});
+    });
     // the card follows the finger, slides out on release and the next player's card slides in from the other side
     const EASE = 'cubic-bezier(.22,.8,.3,1)';
     const setTop = (x, alpha, ms) => {
@@ -445,6 +543,39 @@ W.media = {
     // optional synced lyric line under the title (#945 follow-up): the same agent lookup the lyrics widget
     // uses (authorized for a media widget only with this option on), showing just the line being sung
     const lyricEl = o.lyrics === true ? q('.m-lyric') : null;
+    const resumeRow = h('div', 'm-resume');
+    const resumeTxt = h('span', 'm-resume-txt');
+    const resumeGo = h('button', 'm-resume-go', 'Continue');
+    resumeGo.type = 'button';
+    const resumeDismiss = h('button', 'm-resume-x', '✕');
+    resumeDismiss.type = 'button';
+    resumeDismiss.setAttribute('aria-label', 'Dismiss continue watching');
+    resumeRow.append(resumeTxt, resumeGo, resumeDismiss);
+    resumeRow.hidden = true;
+    q('.m-progress').before(resumeRow);
+    resumeGo.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const m = current();
+      const ms = m?.video?.resumePosMs;
+      if (!m || !(ms > 0)) return;
+      haptic();
+      seekMedia(ms, m);
+      try {
+        const res = await api('/media/video-resume', 'POST', 6000);
+        if (res?.media) setMediaState(res.media);
+        emit('tick');
+      } catch { toast('Could not resume playback'); }
+    });
+    resumeDismiss.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      resumeRow.hidden = true;
+      try {
+        const res = await api('/media/video-resume?dismiss=true', 'POST', 5000);
+        if (res?.media) setMediaState(res.media);
+        emit('tick');
+      } catch {}
+    });
     let lyricLines = [];
     let lyricTrack = '';
     const lyricFetcher = lyricEl ? createLyricFetcher(`widget=${encodeURIComponent(widgetKey)}`, true) : null;
@@ -472,7 +603,7 @@ W.media = {
       lyricLines = snap.status === 'ok' && !snap.instrumental ? snap.lines : [];
       paintLyric(current());
     };
-    let swipe = null;
+    let swipe = null, suppressClickUntil = 0;
     top.addEventListener('pointerdown', (e) => { if (!switching) swipe = { x: e.clientX, y: e.clientY, id: e.pointerId, dragging: false }; });
     top.addEventListener('pointermove', (e) => {
       const m = current();
@@ -485,7 +616,7 @@ W.media = {
       if (!swipe || swipe.id !== e.pointerId) return;
       const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
       swipe = null;
-      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) selectPlayer(dx < 0 ? 1 : -1);
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) { suppressClickUntil = Date.now() + 500; selectPlayer(dx < 0 ? 1 : -1); }
       else setTop(0, 1, 220); // not far enough: spring back
     });
     top.addEventListener('pointercancel', () => { swipe = null; setTop(0, 1, 220); });
@@ -502,6 +633,12 @@ W.media = {
       artTap = null;
       if (dx > 10 || dy > 10) return;
       const sw = resolved(), m = sw.media;
+      if (m && !m.phone && !m.idle && m.mediaKind === 'video') {
+        e.stopPropagation();
+        haptic();
+        openVideoRemote({ perApp });
+        return;
+      }
       if (!(m?.phone || source === 'phone' || sw.swapPhone)) return;
       const pkg = m?.phone ? (m.pkg || '') : (phoneMediaPlayers().find((p) => p.selected)?.pkg || '');
       if (!pkg) return;
@@ -885,11 +1022,36 @@ W.media = {
         q('.m-swap').hidden = !sw.swapOn; // while the phone has a song in an Auto mode, also when the computer shows nothing
         q('.m-swap').classList.toggle('phone', sw.swapPhone);
         renderPhonePlayers(sw, m);
-        const canOpenArt = !!(m?.phone && m.pkg) || ((source === 'phone' || sw.swapPhone) && phoneMediaPlayers().some((p) => p.selected));
+        const isVideo = !!(m && !m.phone && !m.idle && m.mediaKind === 'video');
+        const vm = isVideo ? m.video : null;
+        box.classList.toggle('is-video', isVideo);
+        videoBtn.hidden = source === 'phone';
+        videoBtn.setAttribute('aria-label', isVideo ? 'Open video remote' : 'Open video history');
+        videoBtn.title = isVideo ? 'Video Remote' : 'Video History';
+        lyricsBtn.hidden = isVideo;
+        videoPill.hidden = !isVideo;
+        if (isVideo) {
+          const epTag = vm?.season != null && vm?.episode != null
+            ? `S${String(vm.season).padStart(2, '0')}E${String(vm.episode).padStart(2, '0')}`
+            : vm?.season != null ? `S${String(vm.season).padStart(2, '0')}` : '';
+          videoPill.textContent = epTag || (vm?.kind === 'movie' ? 'MOVIE' : vm?.kind === 'series' ? 'SERIES' : 'VIDEO');
+        }
+        const resumeMs = isVideo && vm?.resumePosMs > 0 ? vm.resumePosMs : 0;
+        resumeRow.hidden = !resumeMs;
+        if (resumeMs) resumeTxt.textContent = `Continue from ${fmtTime(resumeMs)}?`;
+        const canOpenArt = isVideo || !!(m?.phone && m.pkg) || ((source === 'phone' || sw.swapPhone) && phoneMediaPlayers().some((p) => p.selected));
         artWrap.classList.toggle('art-openable', canOpenArt);
+        artWrap.classList.toggle('is-video-poster', !!(isVideo && vm?.posterArtId > 0));
         if (!m) {
           endScrub(false);
-          box.classList.remove('playing');
+          box.classList.remove('playing', 'is-video');
+          videoBtn.hidden = source === 'phone';
+          videoBtn.setAttribute('aria-label', 'Open video history');
+          videoBtn.title = 'Video History';
+          videoPill.hidden = true;
+          resumeRow.hidden = true;
+          lyricsBtn.hidden = false;
+          artWrap.classList.remove('is-video-poster');
           q('.m-app-name').textContent = tp('Media');
           counter.textContent = '';
           counter.hidden = true;
@@ -910,8 +1072,24 @@ W.media = {
         counter.hidden = !canSwitch;
         top.style.touchAction = canSwitch ? 'pan-y' : '';
         sourceIcon.innerHTML = sourceIcons[m.app] || '';
-        showTitle(m.idle ? t('w.nothingPlaying') : (m.title || tp('Unknown track')));
-        q('.m-artist').textContent = m.idle ? t('w.pressToResume') : ([m.artist, m.album].filter(Boolean).join(' · ') || '—');
+        const displayTitle = m.idle ? t('w.nothingPlaying') : (isVideo && vm?.title ? vm.title : (m.title || tp('Unknown track')));
+        showTitle(displayTitle);
+        let displaySub = '';
+        if (m.idle) displaySub = t('w.pressToResume');
+        else if (isVideo && vm) {
+          const epTag = vm.season != null && vm.episode != null
+            ? `S${String(vm.season).padStart(2, '0')}E${String(vm.episode).padStart(2, '0')}`
+            : '';
+          if (vm.episodeTitle || epTag) {
+            displaySub = [epTag, vm.episodeTitle].filter(Boolean).join(' · ');
+          } else {
+            displaySub = [vm.year ? String(vm.year) : '', vm.rating ? '★ ' + Number(vm.rating).toFixed(1) : '', vm.genres?.split(',')[0]?.trim() || ''].filter(Boolean).join(' · ')
+              || (vm.kind === 'movie' ? 'Movie' : vm.kind === 'series' ? 'TV Series' : (m.artist || 'Video'));
+          }
+        } else {
+          displaySub = [m.artist, m.album].filter(Boolean).join(' · ') || '—';
+        }
+        q('.m-artist').textContent = displaySub;
         if (m.app === 'Internet Radio' && !(m.durMs > 0)) {
           q('.fill').style.width = m.playing ? '100%' : '0';
           q('.m-pos').textContent = fmtTime(m.posMs || 0);
@@ -937,11 +1115,12 @@ W.media = {
           bar.setAttribute('aria-disabled', 'true');
           ariaSec = -1; paintAria(0);
         }
-        const nextArtKey = m.artId ? `${m.phone ? 'p' : 'c'}:${m.artId}` : '';
+        const effectiveArtId = (isVideo && vm?.posterArtId > 0) ? vm.posterArtId : m.artId;
+        const nextArtKey = effectiveArtId ? `${m.phone ? 'p' : (isVideo && vm?.posterArtId > 0 ? 'v' : 'c')}:${effectiveArtId}` : '';
         if (nextArtKey !== artKey) {
           artKey = nextArtKey;
-          const phoneArt = m.artId && m.phone ? phoneMediaArt(m.artId) : '';
-          if (phoneArt || (m.artId && !m.phone)) img.src = phoneArt || `${API}/art?id=${m.artId}`;
+          const phoneArt = effectiveArtId && m.phone ? phoneMediaArt(effectiveArtId) : '';
+          if (phoneArt || (effectiveArtId && !m.phone)) img.src = phoneArt || `${API}/art?id=${effectiveArtId}`;
           else { img.classList.remove('on'); setArtColor(null); }
         }
       },
@@ -1255,6 +1434,10 @@ function quotaCard(p, { flex, sessionDetails, showRemaining = false, shortLabels
   const rings = h('div', 'q-rings' + (compact ? ' q-rings-grid' : ''));
   rings.style.setProperty('--n', String(Math.max(1, limits.length)));
   for (const l of limits) {
+    if (!Number.isFinite(l.percent)) {
+      rings.appendChild(h('div', 'q-ring', h('div', 'q-no-reading', '—'), h('div', 'q-label', l.label)));
+      continue;
+    }
     const pace = paceInfo(l);
     const remPct = Math.max(0, Math.min(100, 100 - l.percent));
     const shownPct = showRemaining ? remPct : l.percent;
@@ -1287,7 +1470,7 @@ function quotaCard(p, { flex, sessionDetails, showRemaining = false, shortLabels
 }
 
 W.quotas = {
-  needs: ['quotas', 'tick'],
+  needs: ['quotas', 'state', 'tick'],
   /**
    * Creates the AI Quotas widget instance: a grid of rotating cards, or (layout: list) one scrolling list of every card.
    */
@@ -1297,10 +1480,13 @@ W.quotas = {
     // A 2×2 tile cannot hold the usual two cards. One card at a time still fits, and a tap turns the page.
     const compactTile = () => !isList && (at?.w ?? w?.w) <= 2 && (at?.h ?? w?.h) <= 2;
     const grid = h('div', isList ? 'q-list' : 'q-grid', h('div', 'empty', tp('Quota data arrives once the computer is connected.')));
-    box.append(grid);
+    const status = h('span', 'q-data-state');
+    const header = h('div', 'q-dashboard-head', h('span', 's-label', tp('AI quotas')), status);
+    box.append(header, grid);
     let last = 0;
     let offset = 0;
     let lastRotate = Date.now();
+    let lastOnline = online;
 
     const isRotateEnabled = () => {
       if (o.rotate !== undefined && o.rotate !== null) return !!o.rotate;
@@ -1366,8 +1552,8 @@ W.quotas = {
         updStr ? h('span', 'q-upd', updStr) : null
       ));
       const summary = h('div', 'q-ov-hero',
-        h('div', 'q-ov-stat', h('span', 'q-ov-lbl', tp('Estimated spend')), h('strong', 'q-ov-val', fmtCurrency(ov.totalCost, ov.currencyCode))),
-        h('div', 'q-ov-stat', h('span', 'q-ov-lbl', tp('Recorded tokens')), h('strong', 'q-ov-val', quotaTokens(ov.totalTokens || 0)))
+        h('div', 'q-ov-stat', h('span', 'q-ov-lbl', tp('Estimated spend')), h('strong', 'q-ov-val', ov.totalCost == null ? '—' : fmtCurrency(ov.totalCost, ov.currencyCode))),
+        h('div', 'q-ov-stat', h('span', 'q-ov-lbl', tp('Recorded tokens')), h('strong', 'q-ov-val', quotaTokens(ov.totalTokens)))
       );
       card.appendChild(summary);
       const details = h('div', 'q-details q-ov-details');
@@ -1394,6 +1580,17 @@ W.quotas = {
     // comparison is with what was drawn last, not with the live grid: the cq-units.js fallback adds attributes there.
     let lastHtml = null;
     const render = () => {
+      const demo = !!window.PhoneBoxDemo;
+      const isCached = online === false || D.quotasFetchFailed;
+      const label = demo ? tp('Demo data') : D.quotas
+        ? isCached ? tp('Last known data') : tp('From your computer')
+        : isCached ? tp('Unavailable') : tp('Waiting for data');
+      if (status.textContent !== label) status.textContent = label;
+      if (!D.quotas) {
+        grid.replaceChildren(h('div', 'empty', tp(isCached
+          ? 'Could not load quota data from your computer.' : 'Quota data arrives once the computer is connected.')));
+        return;
+      }
       if (!D.quotas) return;
       const out = h('div');
       build(out);
@@ -1484,6 +1681,10 @@ W.quotas = {
        * Updates quota display and advances paged provider rotation on ticks.
        */
       update(kind) {
+        if (kind === 'state') {
+          if (lastOnline !== online) { lastOnline = online; render(); }
+          return;
+        }
         if (kind === 'tick') {
           const sec = isList ? 0 : getRotateInterval();
           if (isStackPaused()) {
@@ -1536,6 +1737,322 @@ const OC_ERRORS = {
 // The prompt POST is short — the agent answers as soon as it has the text; matched by X-PhoneBox-Timeout.
 const OC_CHAT_TIMEOUT_MS = 20_000;
 
+// Keeps thumbnails of photos sent from this PWA/panel attached to their user bubbles even after the server conversation refreshes.
+const sentPhotoCache = new Map();
+function rememberSentPhotos(sessionId, userIdx, text, images) {
+  if (!sessionId || !Array.isArray(images) || !images.length) return;
+  const list = sentPhotoCache.get(sessionId) || [];
+  list.push({ userIdx, text: String(text || '').trim(), images: images.slice(0, 4) });
+  if (list.length > 20) list.splice(0, list.length - 20);
+  sentPhotoCache.set(sessionId, list);
+}
+function openChatPhotoLightbox(src) {
+  const ov = h('div', 'chat-photo-lightbox');
+  const img = document.createElement('img');
+  img.src = src;
+  img.alt = 'Sent photo';
+  ov.append(img);
+  ov.addEventListener('click', () => ov.remove());
+  document.body.append(ov);
+}
+
+const sharedProjectState = {
+  tool: 'antigravity',
+  query: '',
+  customOpen: false,
+  customPath: '',
+  customLabel: '',
+  scrollTop: 0,
+  cache: { antigravity: null, codex: null },
+  exeFound: { antigravity: true, codex: true },
+  loading: { antigravity: false, codex: false },
+};
+
+function createProjectOpener(opts = {}) {
+  const state = opts.state || sharedProjectState;
+  const allowPin = opts.allowPin !== false;
+  const apiBase = (tool = state.tool) => (tool === 'codex' ? '/shortcuts/codex-projects' : '/shortcuts/antigravity-projects');
+  const toolName = (tool = state.tool) => (tool === 'codex' ? 'Codex' : 'Antigravity');
+
+  const root = h('div', 'proj-opener' + (opts.compact ? ' compact' : ''));
+  const status = h('div', 'shortcut-winapps-status');
+  const list = h('div', 'proj-list');
+
+  const tabs = h('div', 'proj-tabs', [
+    ['antigravity', '✦ Antigravity'],
+    ['codex', '◎ Codex'],
+  ].map(([id, label]) => {
+    const b = h('button', 'proj-tab', label);
+    b.type = 'button';
+    b.dataset.tool = id;
+    b.setAttribute('aria-pressed', String(state.tool === id));
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.tool === id) return;
+      haptic();
+      state.tool = id;
+      state.scrollTop = 0;
+      status.textContent = '';
+      syncTabs();
+      if (state.cache[id]) render();
+      load(id);
+    });
+    return b;
+  }));
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'proj-input proj-search-input';
+  search.placeholder = `Search ${toolName()} projects…`;
+  search.setAttribute('aria-label', 'Search project folders');
+  search.value = state.query || '';
+
+  const customToggle = h('button', 'proj-custom-toggle', '+ Path');
+  customToggle.type = 'button';
+  customToggle.title = 'Open or pin a custom folder path';
+  customToggle.setAttribute('aria-expanded', String(!!state.customOpen));
+
+  const searchBar = h('div', 'proj-search-bar', search, customToggle);
+
+  const customRow = h('div', 'proj-custom');
+  customRow.hidden = !state.customOpen;
+  const customPathInp = document.createElement('input');
+  customPathInp.type = 'text';
+  customPathInp.className = 'proj-input proj-path-inp';
+  customPathInp.placeholder = 'D:\\Projects\\MyApp';
+  customPathInp.setAttribute('aria-label', 'Project folder path');
+  customPathInp.value = state.customPath || '';
+  const customLabelInp = document.createElement('input');
+  customLabelInp.type = 'text';
+  customLabelInp.className = 'proj-input proj-label-inp';
+  customLabelInp.placeholder = 'Label';
+  customLabelInp.setAttribute('aria-label', 'Shortcut label');
+  customLabelInp.value = state.customLabel || '';
+  const customOpenBtn = h('button', 'proj-btn-open', 'Open');
+  customOpenBtn.type = 'button';
+  const customAddBtn = allowPin ? h('button', 'proj-btn-sec', '+ Pin') : null;
+  if (customAddBtn) customAddBtn.type = 'button';
+  const customSub = h('div', 'proj-custom-sub', ...(allowPin ? [customLabelInp] : []), customOpenBtn, ...(customAddBtn ? [customAddBtn] : []));
+  customRow.append(customPathInp, customSub);
+
+  root.append(tabs, searchBar, customRow, status, list);
+  for (const ev of ['pointerdown', 'touchstart', 'click']) root.addEventListener(ev, (e) => e.stopPropagation());
+
+  customToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    haptic();
+    state.customOpen = !state.customOpen;
+    customRow.hidden = !state.customOpen;
+    customToggle.setAttribute('aria-expanded', String(state.customOpen));
+    customToggle.textContent = state.customOpen ? 'Hide' : '+ Path';
+    if (state.customOpen) customPathInp.focus();
+  });
+
+  const syncTabs = () => {
+    for (const x of tabs.children) x.setAttribute('aria-pressed', String(x.dataset.tool === state.tool));
+    search.placeholder = `Search ${toolName()} projects…`;
+    customRow.hidden = !state.customOpen;
+    customToggle.setAttribute('aria-expanded', String(!!state.customOpen));
+    customToggle.textContent = state.customOpen ? 'Hide' : '+ Path';
+  };
+
+  const render = () => {
+    state.query = search.value;
+    state.customPath = customPathInp.value;
+    state.customLabel = customLabelInp.value;
+    syncTabs();
+    const tool = state.tool;
+    const tName = toolName(tool);
+    const base = apiBase(tool);
+    const listData = state.cache[tool];
+    const q = search.value.trim().toLowerCase();
+    const items = (listData || []).filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.path || '').toLowerCase().includes(q));
+    if (!state.exeFound[tool] && listData !== null) {
+      status.textContent = `${tName} executable was not found on this PC.`;
+    }
+    if (!items.length) {
+      list.replaceChildren(h('div', 'shortcut-winapps-empty',
+        listData ? 'No matching recent folders. Use + Path to enter one.' : `Loading ${tName} projects…`));
+      return;
+    }
+    const rows = items.map((proj) => {
+      const launch = h('button', 'proj-btn-open', 'Open');
+      launch.type = 'button';
+      launch.setAttribute('aria-label', `Open ${proj.name} in ${tName}`);
+      launch.addEventListener('click', async () => {
+        haptic();
+        launch.disabled = true;
+        try {
+          const r = await fetch(API + base + '/open', {
+            method: 'POST', credentials: 'same-origin', cache: 'no-store',
+            headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: proj.id, path: proj.path }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || 'Could not open project.');
+          toast(`Opening ${proj.name} in ${tName}`, 'ok');
+          if (opts.onOpen) opts.onOpen(proj, tool);
+        } catch (e) {
+          toast(e.message || 'Could not open ' + proj.name, 'err');
+        } finally {
+          launch.disabled = false;
+        }
+      });
+
+      const kids = [h('div', 'proj-info',
+        h('span', 'proj-name', proj.name),
+        h('span', 'proj-path', proj.path || '')), launch];
+
+      if (allowPin) {
+        const pinLabel = proj.removable ? 'Unpin' : proj.added ? 'Pinned' : 'Pin';
+        const pinText = proj.removable ? '✕' : proj.added ? '✓' : '+';
+        const pinBtn = h('button', 'proj-btn-pin' + (proj.removable ? ' remove' : proj.added ? ' added' : ''), pinText);
+        pinBtn.type = 'button';
+        pinBtn.title = proj.removable ? 'Remove shortcut' : proj.added ? 'Already in Shortcuts' : 'Add to Shortcuts';
+        pinBtn.setAttribute('aria-label', `${pinLabel} ${proj.name}`);
+        pinBtn.disabled = proj.added && !proj.removable;
+        pinBtn.addEventListener('click', async () => {
+          haptic();
+          status.textContent = '';
+          pinBtn.disabled = true;
+          const op = proj.removable ? 'remove' : 'add';
+          try {
+            const url = op === 'remove'
+              ? API + base + '/remove?id=' + encodeURIComponent(proj.id)
+              : API + base + '/add';
+            const r = await fetch(url, {
+              method: 'POST', credentials: 'same-origin', cache: 'no-store',
+              headers: op === 'remove' ? { ...PANEL_HEADERS } : { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+              body: op === 'remove' ? undefined : JSON.stringify({ id: proj.id, path: proj.path, label: proj.name }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || 'Could not update project shortcut.');
+            if (op === 'add') { proj.added = true; proj.removable = true; toast('Pinned ' + proj.name, 'ok'); }
+            else { proj.added = false; proj.removable = false; toast('Unpinned ' + proj.name, 'ok'); }
+            render();
+          } catch (e) {
+            status.textContent = e.message || 'Could not update project shortcut.';
+            render();
+          }
+        });
+        kids.push(pinBtn);
+      }
+
+      return h('div', 'proj-row', ...kids);
+    });
+    list.replaceChildren(...rows);
+    if (state.scrollTop) list.scrollTop = state.scrollTop;
+  };
+
+  const load = async (tool = state.tool) => {
+    if (state.loading[tool]) return;
+    state.loading[tool] = true;
+    status.textContent = '';
+    const tName = toolName(tool);
+    if (!state.cache[tool]) list.replaceChildren(h('div', 'shortcut-winapps-empty', `Loading ${tName} projects…`));
+    try {
+      const d = await api(apiBase(tool), 'GET', 8000);
+      if (!d.supported) {
+        if (state.tool === tool) list.replaceChildren(h('div', 'shortcut-winapps-empty', `${tName} project opening is only available on Windows PCs.`));
+        return;
+      }
+      state.exeFound[tool] = d.ideFound !== false;
+      state.cache[tool] = d.projects || [];
+      if (state.tool === tool) render();
+    } catch (_) {
+      if (state.tool === tool) {
+        status.textContent = `Could not load ${tName} projects.`;
+        const retry = h('button', 'shortcut-add-btn', 'Retry');
+        retry.type = 'button';
+        retry.addEventListener('click', () => load(tool));
+        list.replaceChildren(h('div', 'shortcut-winapps-empty', retry));
+      }
+    } finally {
+      state.loading[tool] = false;
+    }
+  };
+
+  list.addEventListener('scroll', () => { state.scrollTop = list.scrollTop; }, { passive: true });
+  search.addEventListener('input', render);
+  customPathInp.addEventListener('input', () => { state.customPath = customPathInp.value; });
+  customLabelInp.addEventListener('input', () => { state.customLabel = customLabelInp.value; });
+
+  customOpenBtn.addEventListener('click', async () => {
+    const folder = customPathInp.value.trim();
+    status.textContent = '';
+    if (!folder) { status.textContent = 'Enter a folder path first.'; customPathInp.focus(); return; }
+    haptic();
+    customOpenBtn.disabled = true;
+    const tool = state.tool;
+    const tName = toolName(tool);
+    try {
+      const r = await fetch(API + apiBase(tool) + '/open', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: folder }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Could not open folder.');
+      toast(`Opening in ${tName}`, 'ok');
+      if (opts.onOpen) opts.onOpen({ name: folder.split(/[\\/]/).filter(Boolean).pop() || folder, path: folder }, tool);
+    } catch (e) {
+      status.textContent = e.message || 'Could not open folder.';
+    } finally {
+      customOpenBtn.disabled = false;
+    }
+  });
+
+  if (customAddBtn) {
+    customAddBtn.addEventListener('click', async () => {
+      const folder = customPathInp.value.trim();
+      const label = customLabelInp.value.trim();
+      const tool = state.tool;
+      status.textContent = '';
+      if (!folder) { status.textContent = 'Enter a folder path first.'; customPathInp.focus(); return; }
+      haptic();
+      customAddBtn.disabled = true;
+      try {
+        const r = await fetch(API + apiBase(tool) + '/add', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: folder, label: label || undefined }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Could not add project shortcut.');
+        customPathInp.value = '';
+        customLabelInp.value = '';
+        state.customPath = '';
+        state.customLabel = '';
+        toast('Added ' + (d.name || 'project'), 'ok');
+        state.cache[tool] = null;
+        load(tool);
+      } catch (e) {
+        status.textContent = e.message || 'Could not add project shortcut.';
+      } finally {
+        customAddBtn.disabled = false;
+      }
+    });
+  }
+
+  return {
+    el: root,
+    open(tool = state.tool) {
+      syncTabs();
+      if (state.cache[tool]) render();
+      load(tool);
+      if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) search.focus();
+    },
+    clearSearch() {
+      search.value = '';
+      state.query = '';
+      state.scrollTop = 0;
+    },
+    render,
+    load,
+    focusSearch: () => search.focus(),
+  };
+}
+
 W.sessions = {
   needs: ['work', 'tick'],
   create(box, ctx) {
@@ -1552,7 +2069,304 @@ W.sessions = {
     // green, which is also the colour a fresh span would carry — a comparison against the DOM would skip that write.
     let painted = null;
     const sum = h('span', 'w-sum');
-    const head = h('div', 'w-head', h('span', 's-label', t('w.sessions')), light, sum);
+    const projBtn = h('button', 'agent-new-btn sess-proj-btn', 'Projects');
+    projBtn.type = 'button';
+    projBtn.title = 'Open a folder in Antigravity or Codex';
+    projBtn.setAttribute('aria-expanded', 'false');
+    const composeBtn = h('button', 'agent-new-btn', '+ Prompt');
+    composeBtn.type = 'button';
+    const headActions = h('div', 'sess-head-actions', projBtn, composeBtn);
+    const head = h('div', 'w-head', h('span', 's-label', t('w.sessions')), light, sum, headActions);
+    const sendAgentPrompt = async (payload) => {
+      const r = await fetch(API + '/work/prompt', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Could not send prompt.');
+      return d;
+    };
+    const compressChatImage = (file) => new Promise((resolve, reject) => {
+      if (!file || !String(file.type || '').startsWith('image/')) {
+        reject(new Error('Unsupported file type.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read photo.'));
+      reader.onload = () => {
+        const rawUrl = String(reader.result || '');
+        if (file.type === 'image/gif' && file.size <= 2_500_000) {
+          const comma = rawUrl.indexOf(',');
+          resolve({ mimeType: 'image/gif', base64: comma >= 0 ? rawUrl.slice(comma + 1) : '', dataUrl: rawUrl, name: file.name || 'photo.gif' });
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid image file.'));
+        img.onload = () => {
+          const maxSide = 1600;
+          let w = img.naturalWidth || img.width || 0;
+          let h = img.naturalHeight || img.height || 0;
+          if (!w || !h) { reject(new Error('Empty image.')); return; }
+          if (w > maxSide || h > maxSide) {
+            const scale = maxSide / Math.max(w, h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx2 = canvas.getContext('2d');
+          if (!ctx2) { reject(new Error('Canvas unavailable.')); return; }
+          ctx2.drawImage(img, 0, 0, w, h);
+          const outMime = file.type === 'image/png' && file.size <= 500_000 && w <= 1200 && h <= 1200 ? 'image/png' : 'image/jpeg';
+          const outUrl = canvas.toDataURL(outMime, 0.85);
+          const comma = outUrl.indexOf(',');
+          resolve({ mimeType: outMime, base64: comma >= 0 ? outUrl.slice(comma + 1) : '', dataUrl: outUrl, name: file.name || 'photo.jpg' });
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+    const buildComposer = (opts = {}) => {
+      const fixedAgent = opts.agent || null;
+      const sessionId = opts.sessionId || null;
+      const allowQueue = !!opts.allowQueue;
+      let chosenAgent = fixedAgent || 'antigravity';
+      let pendingImages = [];
+      const wrap = h('div', 'agent-compose' + (opts.compact ? ' compact' : ''));
+      const status = h('div', 'agent-compose-status');
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      const previews = h('div', 'agent-compose-previews');
+      previews.hidden = true;
+      const renderPreviews = () => {
+        if (!pendingImages.length) {
+          previews.hidden = true;
+          previews.replaceChildren();
+          return;
+        }
+        previews.hidden = false;
+        previews.replaceChildren(...pendingImages.map((img, idx) => {
+          const thumb = document.createElement('img');
+          thumb.className = 'agent-compose-thumb-img';
+          thumb.src = img.dataUrl;
+          thumb.alt = img.name || 'Photo';
+          const rm = h('button', 'agent-compose-thumb-rm', '✕');
+          rm.type = 'button';
+          rm.setAttribute('aria-label', 'Remove photo');
+          rm.addEventListener('click', (e) => {
+            e.stopPropagation();
+            pendingImages.splice(idx, 1);
+            renderPreviews();
+          });
+          return h('div', 'agent-compose-thumb', thumb, rm);
+        }));
+      };
+      const addFiles = async (files) => {
+        const list = [...(files || [])].filter((f) => String(f.type || '').startsWith('image/'));
+        if (!list.length) return;
+        status.classList.remove('err');
+        const room = Math.max(0, 4 - pendingImages.length);
+        if (room <= 0) {
+          status.textContent = 'Maximum 4 photos per message.';
+          status.classList.add('err');
+          return;
+        }
+        for (const f of list.slice(0, room)) {
+          try {
+            pendingImages.push(await compressChatImage(f));
+          } catch (err) {
+            status.textContent = err?.message || 'Could not attach photo.';
+            status.classList.add('err');
+          }
+        }
+        renderPreviews();
+      };
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = 'image/*';
+      fileInput.multiple = true;
+      fileInput.hidden = true;
+      fileInput.addEventListener('change', async () => {
+        await addFiles(fileInput.files);
+        fileInput.value = '';
+      });
+      const attachBtn = h('button', 'agent-compose-attach', '📷');
+      attachBtn.type = 'button';
+      attachBtn.title = 'Attach photo';
+      attachBtn.setAttribute('aria-label', 'Attach photo');
+      attachBtn.addEventListener('click', (e) => { e.stopPropagation(); fileInput.click(); });
+      const ta = document.createElement('textarea');
+      ta.className = 'agent-compose-input';
+      ta.rows = opts.rows || 2;
+      ta.dir = 'auto';
+      ta.enterKeyHint = 'send';
+      ta.placeholder = opts.placeholder || 'Write, speak, or attach a photo…';
+      const autoGrow = () => {
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(ta.scrollHeight, 120) + 'px';
+      };
+      ta.addEventListener('input', autoGrow);
+      ta.addEventListener('paste', (e) => {
+        const items = [...(e.clipboardData?.items || [])];
+        const imgFiles = items.filter((it) => it.type?.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+        if (imgFiles.length) {
+          e.preventDefault();
+          addFiles(imgFiles);
+        }
+      });
+      const voice = createVoiceControls(ta, (msg) => { status.textContent = msg; autoGrow(); });
+      const sendBtn = h('button', 'agent-compose-send', opts.sendLabel || 'Send');
+      sendBtn.type = 'button';
+      const desktopChat = fixedAgent === 'codex' && sessionId && !bridge;
+      const nowBtn = allowQueue ? h('button', 'agent-compose-send-now', desktopChat ? 'Send via PC' : '⚡ Now') : null;
+      if (nowBtn) {
+        nowBtn.type = 'button';
+        nowBtn.title = desktopChat ? 'Use this open Codex chat on Windows. Text only.' : 'Send immediately without waiting in queue';
+        if (desktopChat) sendBtn.textContent = 'Queue';
+      }
+      if (!fixedAgent) {
+        const tabs = h('div', 'agent-compose-agents', [
+          ['antigravity', 'Antigravity'],
+          ['codex', 'Codex'],
+          ['claude', 'Claude'],
+        ].map(([id, label]) => {
+          const b = h('button', 'agent-pill', label);
+          b.type = 'button';
+          b.dataset.agent = id;
+          b.setAttribute('aria-pressed', String(id === chosenAgent));
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            chosenAgent = id;
+            for (const x of tabs.children) x.setAttribute('aria-pressed', String(x.dataset.agent === chosenAgent));
+          });
+          return b;
+        }));
+        wrap.append(tabs);
+      }
+      const agentName = (ag) => ag === 'claude' ? 'Claude' : ag === 'codex' ? 'Codex' : 'Antigravity';
+      const actions = nowBtn
+        ? h('div', 'agent-compose-actions', nowBtn, sendBtn)
+        : sendBtn;
+      const row = h('div', 'agent-compose-row', h('div', 'agent-compose-tools', voice.el, attachBtn), actions);
+      wrap.append(fileInput, previews, ta, row, status);
+      const setBusy = (b) => {
+        sendBtn.disabled = b;
+        if (nowBtn) nowBtn.disabled = b;
+        attachBtn.disabled = b;
+      };
+      const doSend = async (mode) => {
+        const text = ta.value.trim();
+        const imgs = pendingImages.slice();
+        status.classList.remove('err');
+        if (!text && !imgs.length) {
+          status.textContent = 'Enter a message or attach a photo first.';
+          status.classList.add('err');
+          ta.focus();
+          return;
+        }
+        voice.stop();
+        setBusy(true);
+        const sendMode = allowQueue ? (mode || 'queue') : 'now';
+        status.textContent = sendMode === 'queue'
+          ? 'Sending / queueing for ' + agentName(chosenAgent) + '…'
+          : 'Sending to ' + agentName(chosenAgent) + '…';
+        if (opts.onSending) opts.onSending(text, chosenAgent, sendMode, imgs.map((x) => x.dataUrl));
+        try {
+          const payload = {
+            agent: chosenAgent,
+            prompt: text,
+            sessionId,
+            mode: sendMode,
+            images: imgs.length ? imgs.map((x) => ({ mimeType: x.mimeType, data: x.base64, name: x.name })) : undefined,
+          };
+          const res = await sendAgentPrompt(payload);
+          ta.value = '';
+          pendingImages = [];
+          renderPreviews();
+          autoGrow();
+          if (res?.queued) {
+            status.textContent = 'Queued (#' + (res.position || 1) + ') — waiting for turn to finish.';
+            toast('Queued for ' + agentName(chosenAgent), 'ok');
+          } else {
+            status.textContent = sessionId
+              ? 'Sent to ' + agentName(chosenAgent) + '.'
+              : 'Started in ' + agentName(chosenAgent) + '!';
+            toast('Sent to ' + agentName(chosenAgent), 'ok');
+          }
+          if (opts.compact) setTimeout(() => { if (status.textContent && !status.classList.contains('err')) status.textContent = ''; }, 3000);
+          if (opts.onSent) opts.onSent(res, chosenAgent, text);
+        } catch (e) {
+          status.textContent = e.message || 'Failed to send prompt.';
+          status.classList.add('err');
+          if (opts.onError) opts.onError(e);
+        } finally {
+          setBusy(false);
+        }
+      };
+      sendBtn.addEventListener('click', (e) => { e.stopPropagation(); doSend(allowQueue ? 'queue' : 'now'); });
+      if (nowBtn) nowBtn.addEventListener('click', (e) => { e.stopPropagation(); doSend(desktopChat ? 'desktop' : 'now'); });
+      ta.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); doSend(allowQueue ? 'queue' : 'now'); }
+      });
+      for (const ev of ['pointerdown', 'touchstart', 'click']) wrap.addEventListener(ev, (e) => e.stopPropagation());
+      return { el: wrap, stop: voice.stop, focus: () => ta.focus() };
+    };
+    const inlineComposer = buildComposer({
+      onSent: (res, ag, text) => {
+        inlineWrap.hidden = true;
+        composeBtn.setAttribute('aria-expanded', 'false');
+        if (res?.id && (ag === 'antigravity' || ag === 'codex')) {
+          const titleRaw = text || 'Photo prompt';
+          openDetails({
+            id: res.id,
+            tool: ag,
+            project: ag === 'codex' ? 'Codex' : 'Antigravity',
+            title: titleRaw.length > 60 ? titleRaw.slice(0, 60) + '…' : titleRaw,
+            status: 'busy',
+            since: Date.now(),
+          });
+        }
+      },
+    });
+    const inlineWrap = h('div', 'agent-compose-wrap', inlineComposer.el);
+    inlineWrap.hidden = true;
+    const projOpener = createProjectOpener({ allowPin: true, compact: true });
+    const projWrap = h('div', 'sess-proj-wrap', projOpener.el);
+    projWrap.hidden = true;
+    const syncProjBtn = () => {
+      const open = !projWrap.hidden;
+      projBtn.setAttribute('aria-expanded', String(open));
+      projBtn.textContent = open ? 'Close' : 'Projects';
+    };
+    composeBtn.setAttribute('aria-expanded', 'false');
+    composeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      haptic();
+      const willOpen = inlineWrap.hidden;
+      if (willOpen && !projWrap.hidden) {
+        projWrap.hidden = true;
+        syncProjBtn();
+      }
+      inlineWrap.hidden = !willOpen;
+      composeBtn.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) inlineComposer.focus();
+      else inlineComposer.stop();
+    });
+    projBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      haptic();
+      const willOpen = projWrap.hidden;
+      if (willOpen && !inlineWrap.hidden) {
+        inlineWrap.hidden = true;
+        composeBtn.setAttribute('aria-expanded', 'false');
+        inlineComposer.stop();
+      }
+      projWrap.hidden = !willOpen;
+      syncProjBtn();
+      if (willOpen) projOpener.open();
+    });
     // Grid (the default): as many sessions side by side as fit; List: one per row, with room for the whole title (#1147)
     // Summary (#1580): how many run, are finished and need input; then by name only the last two
     const summary = o.layout === 'summary';
@@ -1589,20 +2403,15 @@ W.sessions = {
     };
     paintEditions();
     const todayCard = h('div', 'wb-today');
-    // Screen readers get a named region; the card is a status summary, not an interactive control, so no
-    // role=button or tabindex is added (TalkBack reads its text directly). aria-live is left out because
-    // the card is redrawn with every stream frame and TalkBack would keep announcing it.
     todayCard.setAttribute('role', 'region');
     todayCard.setAttribute('aria-label', tp('WorkBuddy activity today'));
-    // Thousands are rounded, not spelled out: the agent's real figure is 11334 lines, and five digits in a widget is
-    // a number nobody reads at a glance. A count of lines is never exact in this card's purpose, so 11.3k is the whole
-    // of what it needs to say — unlike the token counts, which use the same shape for the same reason.
     const shortNum = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
-    // One figure under its label. The value can be a node (the two line counts share a cell), so it is appended rather
-    // than stringified — a caller passing both additions and deletions is not a caller passing a class name.
     const todayStat = (label, ...values) => h('div', 'wb-t-item',
       h('strong', null, ...values), h('span', null, label));
-    box.append(head, wbFilter, todayCard, ...(counters ? [h('div', 's-counts', ...Object.values(counters).map((c) => c.cell))] : []), list);
+    const listView = h('div', 'sess-list-view', head, inlineWrap, projWrap, wbFilter, todayCard, ...(counters ? [h('div', 's-counts', ...Object.values(counters).map((c) => c.cell))] : []), list);
+    const detailView = h('div', 'sess-detail-view');
+    detailView.hidden = true;
+    box.append(listView, detailView);
     box.style.setProperty('--c', '#d97757');
     // WorkBuddy history fold-out: the time the user was away. Lives on its own path, keeps its own store,
     // and is never handed to notifyTransitions — a history row is not a live session and must not trip a
@@ -1617,7 +2426,7 @@ W.sessions = {
     const histBody = h('div', 'wb-history-body');
     histBody.hidden = true;
     histWrap.append(histToggle, histBody);
-    if (histOn) box.append(histWrap);
+    if (histOn) listView.append(histWrap);
     let histOpen = false;
     let histLoaded = false;
     let histCursor = null;
@@ -1782,89 +2591,399 @@ W.sessions = {
     // "Show Hermes session titles" is on; without a title the folder is the label, as before.
     const titleOf = (s) => s.title || (s.tool === 'dsh' ? s.name : s.project) || s.name;
     const folderOf = (s) => (s.title ? s.project : '');
-    // A Claude Code or Kiro chat's recent steps, last exchange and message list. The agent sends them only when "Show the
-    // conversation on the phone" is on (Settings › Claude Code, or Settings › Kiro sessions). Returns the function that
-    // stops the refresh.
-    const conversationSection = (panel, s) => {
-      const box = h('div', 'session-conv');
-      panel.append(box);
-      let data = null, expanded = false, gone = false, asked = 0, applied = 0;
-      let labels = []; // the time label of each step on screen, so they can move on without drawing everything again
+    const appendInlineRich = (el, text) => {
+      const rx = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)|(https?:\/\/[^\s<>()]+))/g;
+      let last = 0, m;
+      while ((m = rx.exec(text)) !== null) {
+        if (m.index > last) el.append(text.slice(last, m.index));
+        const tok = m[0];
+        if (tok.startsWith('`')) {
+          const code = h('code', 'chat-inline-code', tok.slice(1, -1));
+          code.setAttribute('dir', 'ltr');
+          el.append(code);
+        } else if (tok.startsWith('**')) {
+          const strong = h('strong', null);
+          appendInlineRich(strong, tok.slice(2, -2));
+          el.append(strong);
+        } else if (m[2] && m[3]) {
+          const label = m[2], url = m[3];
+          if (/^https?:\/\//i.test(url)) {
+            const a = h('a', 'chat-link', label);
+            a.href = url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            el.append(a);
+          } else {
+            const chip = h('span', 'chat-file-chip', label);
+            chip.setAttribute('dir', 'ltr');
+            el.append(chip);
+          }
+        } else if (m[4]) {
+          const a = h('a', 'chat-link', m[4]);
+          a.href = m[4];
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.setAttribute('dir', 'ltr');
+          el.append(a);
+        }
+        last = rx.lastIndex;
+      }
+      if (last < text.length) el.append(text.slice(last));
+    };
+    const renderReadableBody = (raw) => {
+      const clean = String(raw || '')
+        .replace(/<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|environment_context|SYSTEM_MESSAGE)\b[^>]*>[\s\S]*?<\/(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|environment_context|SYSTEM_MESSAGE)>/gi, '')
+        .trim();
+      const wrap = h('div', 'chat-bubble-body');
+      if (!clean) return wrap;
+      // Split fenced code blocks, including an unclosed trailing fence while streaming
+      const fenceRx = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
+      let pos = 0, fm;
+      const segments = [];
+      while ((fm = fenceRx.exec(clean)) !== null) {
+        if (fm.index > pos) segments.push({ type: 'prose', text: clean.slice(pos, fm.index) });
+        segments.push({ type: 'code', lang: (fm[1] || '').trim(), text: fm[2].replace(/\n$/, '') });
+        pos = fenceRx.lastIndex;
+      }
+      if (pos < clean.length) segments.push({ type: 'prose', text: clean.slice(pos) });
+
+      for (const seg of segments) {
+        if (seg.type === 'code') {
+          if (seg.text) {
+            const pre = h('pre', 'chat-code-block', h('code', null, seg.text));
+            pre.setAttribute('dir', 'ltr');
+            wrap.append(pre);
+          }
+          continue;
+        }
+        if (!seg.text.trim()) continue;
+        const lines = seg.text.split('\n');
+        let listEl = null, listTag = null, paraLines = [], quoteLines = [], tableRows = [];
+        const flushPara = () => {
+          if (!paraLines.length) return;
+          const p = h('p', 'chat-p');
+          p.setAttribute('dir', 'auto');
+          appendInlineRich(p, paraLines.join('\n'));
+          wrap.append(p);
+          paraLines = [];
+        };
+        const flushList = () => {
+          if (listEl) { wrap.append(listEl); listEl = null; listTag = null; }
+        };
+        const flushQuote = () => {
+          if (!quoteLines.length) return;
+          const bq = h('blockquote', 'chat-quote');
+          bq.setAttribute('dir', 'auto');
+          appendInlineRich(bq, quoteLines.join('\n'));
+          wrap.append(bq);
+          quoteLines = [];
+        };
+        const flushTable = () => {
+          if (!tableRows.length) return;
+          const table = document.createElement('table');
+          table.className = 'chat-table';
+          tableRows.forEach((cells, idx) => {
+            const tr = document.createElement('tr');
+            const tag = idx === 0 ? 'th' : 'td';
+            for (const c of cells) {
+              const cell = document.createElement(tag);
+              cell.setAttribute('dir', 'auto');
+              appendInlineRich(cell, c);
+              tr.append(cell);
+            }
+            table.append(tr);
+          });
+          wrap.append(h('div', 'chat-table-wrap', table));
+          tableRows = [];
+        };
+        const flushAll = () => { flushPara(); flushList(); flushQuote(); flushTable(); };
+        for (const line of lines) {
+          const tLine = line.trim();
+          if (!tLine) { flushAll(); continue; }
+          if (/^[-*_]{3,}$/.test(tLine)) { flushAll(); wrap.append(h('hr', 'chat-hr')); continue; }
+          if (tLine.startsWith('|') && tLine.endsWith('|') && tLine.length > 2) {
+            flushPara(); flushList(); flushQuote();
+            const cells = tLine.slice(1, -1).split('|').map((c) => c.trim());
+            if (!cells.every((c) => /^:?-{2,}:?$/.test(c))) tableRows.push(cells);
+            continue;
+          }
+          flushTable();
+          if (tLine.startsWith('> ')) {
+            flushPara(); flushList();
+            quoteLines.push(tLine.slice(2));
+            continue;
+          }
+          flushQuote();
+          const headMatch = tLine.match(/^(#{1,6})\s+(.+)$/);
+          if (headMatch) {
+            flushPara(); flushList();
+            const hd = h('div', 'chat-h');
+            hd.setAttribute('dir', 'auto');
+            appendInlineRich(hd, headMatch[2]);
+            wrap.append(hd);
+            continue;
+          }
+          const ulMatch = tLine.match(/^[-*•]\s+(.+)$/);
+          if (ulMatch) {
+            flushPara();
+            if (listTag !== 'ul') { flushList(); listEl = h('ul', 'chat-list'); listEl.setAttribute('dir', 'auto'); listTag = 'ul'; }
+            const li = document.createElement('li');
+            li.setAttribute('dir', 'auto');
+            appendInlineRich(li, ulMatch[1]);
+            listEl.append(li);
+            continue;
+          }
+          const olMatch = tLine.match(/^\d+[.)]\s+(.+)$/);
+          if (olMatch) {
+            flushPara();
+            if (listTag !== 'ol') { flushList(); listEl = h('ol', 'chat-list'); listEl.setAttribute('dir', 'auto'); listTag = 'ol'; }
+            const li = document.createElement('li');
+            li.setAttribute('dir', 'auto');
+            appendInlineRich(li, olMatch[1]);
+            listEl.append(li);
+            continue;
+          }
+          flushList();
+          paraLines.push(line);
+        }
+        flushAll();
+      }
+      return wrap;
+    };
+    const humanStepTool = (n) => {
+      if (!n) return 'Step';
+      if (n.startsWith('mcp__')) return n.slice(5).replace(/__/g, ' › ');
+      const map = {
+        run_command: 'Run command', read_file: 'Read file', view_file: 'View file',
+        edit_file: 'Edit file', replace_file_content: 'Edit file', multi_replace_file_content: 'Edit file',
+        write_file: 'Write file', write_to_file: 'Write file', list_dir: 'List folder',
+        grep_search: 'Search code', find_by_name: 'Find files', search_web: 'Web search',
+        invoke_subagent: 'Subagent', command_status: 'Command status', send_command_input: 'Terminal input',
+      };
+      return map[n] || n.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    };
+    const formatMsgTime = (at) => {
+      if (!at) return '';
+      try {
+        return new Date(at).toLocaleTimeString(LOCALE || [], { hour: 'numeric', minute: '2-digit' });
+      } catch (_) { return ''; }
+    };
+    // Live inline conversation feed + compact steps strip, expanded by default on the page.
+    const conversationSection = (container, s) => {
+      const box = h('div', 'sess-chat-body');
+      const stepsBox = h('div', 'sess-chat-steps');
+      stepsBox.hidden = true;
+      const feed = h('div', 'sess-chat-feed');
+      const jumpBtn = h('button', 'chat-jump-latest', '↓ ' + tp('Latest'));
+      jumpBtn.type = 'button';
+      jumpBtn.hidden = true;
+      box.append(stepsBox, feed, jumpBtn);
+      container.append(box);
+      let data = null, stepsOpen = false, gone = false, asked = 0, applied = 0;
+      let optimistic = [], lastFeedKey = '';
+      let labels = [];
       const stepAge = (st) => (st.running ? (st.at ? 'running ' + shortDur(clockNow() - st.at) : 'running') : st.at ? ageText(st.at) : '');
       const refreshLabels = () => { for (const [el, st] of labels) el.textContent = stepAge(st); };
-      const toolName = (n) => n.startsWith('mcp__') ? n.slice(5).replace(/__/g, ' › ') : n;
-      const clip = (text, n) => text.length > n ? text.slice(0, n) + '…' : text;
-      const assistantLabel = () => s.tool === 'dsh' ? toolTitle(s.tool) : s.tool === 'kiro' ? 'Kiro' : s.tool === 'opencode' ? 'OpenCode' : 'Claude';
-      const offNote = () => s.tool === 'dsh'
+      const assistantLabel = () => s.tool === 'antigravity' ? 'Antigravity' : s.tool === 'codex' ? 'Codex' : s.tool === 'dsh' ? toolTitle(s.tool) : s.tool === 'kiro' ? 'Kiro' : s.tool === 'opencode' ? 'OpenCode' : 'Claude';
+      const offNote = () => s.tool === 'antigravity'
+        ? tp('Enable Antigravity sessions in Settings to view conversations.')
+        : s.tool === 'dsh'
         ? tp('The conversation is off. Turn on Show DSH sessions and Show the conversation on the phone in Settings › General › DeepSeek Harness.')
         : s.tool === 'kiro'
         ? tp('The conversation is off. Turn it on in Settings › General › Kiro sessions › Show the conversation on the phone.')
         : s.tool === 'opencode'
           ? tp('The conversation is off. Turn it on in Settings › General › OpenCode › Show the conversation on the phone.')
           : tp('The conversation is off. Turn it on in Settings › Claude Code › Show the conversation on the phone.');
-      const message = (m, full) => h('div', 'conv-msg ' + m.role,
-        h('span', 'conv-who', m.role === 'user' ? tp('You') : assistantLabel()),
-        h('div', full ? 'conv-text' : 'conv-text clamp', full ? m.text : clip(m.text, 500)));
-      const render = () => {
-        const prevList = box.querySelector('.conv-list');
-        // a list read to its end follows the chat as new messages come in; one scrolled back stays where it is (#460)
-        const atEnd = !prevList || prevList.scrollHeight - prevList.scrollTop - prevList.clientHeight < 24;
-        const top = prevList && !atEnd ? prevList.scrollTop : null;
-        labels = [];
-        if (!data.enabled) {
-          box.replaceChildren(h('p', 'session-note', offNote()));
-          return;
+      const nearBottom = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36;
+      const bubble = (m) => {
+        const who = m.role === 'user' ? tp('You') : assistantLabel();
+        const time = m.pending ? tp('Sending…') : formatMsgTime(m.at);
+        const head = h('div', 'chat-bubble-head', h('span', 'chat-bubble-who', who), time ? h('span', 'chat-bubble-time', time) : null);
+        let photos = null;
+        if (Array.isArray(m.images) && m.images.length) {
+          photos = h('div', 'chat-msg-photos', m.images.map((src) => {
+            const im = document.createElement('img');
+            im.className = 'chat-msg-photo';
+            im.src = src;
+            im.alt = 'Photo';
+            im.addEventListener('click', (e) => { e.stopPropagation(); openChatPhotoLightbox(src); });
+            return im;
+          }));
         }
-        if (data.unavailable) {
-          box.replaceChildren(h('p', 'session-note', tp('Could not read the conversation.')));
-          return;
-        }
-        const messages = data.messages || [], steps = data.steps || [];
-        const kids = [];
-        if (steps.length) {
-          kids.push(h('div', 'conv-h', tp('Recent steps')));
-          for (const st of [...steps].reverse().slice(0, 6)) {
-            const age = h('span', 'cs-a', stepAge(st));
-            labels.push([age, st]);
-            kids.push(h('div', 'conv-step' + (st.running ? ' on' : ''), h('span', 'cs-t', toolName(st.tool)), h('span', 'cs-d', st.detail || ''), age));
-          }
-        }
-        if (!messages.length) kids.push(h('p', 'session-note', tp('No messages yet.')));
-        else if (expanded) {
-          kids.push(h('div', 'conv-h', tp('Conversation')), h('div', 'conv-list', messages.map((m) => message(m, true))));
-        } else {
-          const lastOf = (role) => [...messages].reverse().find((m) => m.role === role);
-          kids.push(h('div', 'conv-h', tp('Last exchange')));
-          for (const m of [lastOf('user'), lastOf('assistant')]) if (m) kids.push(message(m, false));
-        }
-        if (messages.length) {
-          const toggle = h('button', 'conv-toggle', expanded ? tp('Hide the conversation') : tpv('Show the conversation ({n})', { n: messages.length }));
-          toggle.type = 'button';
-          toggle.addEventListener('click', () => { haptic(); expanded = !expanded; render(); });
-          kids.push(toggle);
-        }
-        box.replaceChildren(...kids);
-        const list = box.querySelector('.conv-list');
-        if (list) list.scrollTop = top ?? list.scrollHeight; // a new view starts at the newest message, and keeps up with it
+        return h('article', 'chat-bubble ' + m.role + (m.pending ? ' pending' : ''), head, photos, m.text ? renderReadableBody(m.text) : null);
       };
-      const load = async () => {
+      const renderSteps = (steps) => {
+        labels = [];
+        if (!steps.length) { stepsBox.hidden = true; stepsBox.replaceChildren(); return; }
+        stepsBox.hidden = false;
+        const rev = [...steps].reverse().slice(0, 6);
+        const latest = rev[0];
+        const age = h('span', 'cs-a', stepAge(latest));
+        labels.push([age, latest]);
+        const summary = h('button', 'sess-steps-toggle' + (latest.running ? ' on' : ''),
+          h('span', 'step-pulse'),
+          h('span', 'cs-t', humanStepTool(latest.tool)),
+          h('span', 'cs-d', latest.detail || ''),
+          age,
+          rev.length > 1 ? h('span', 'cs-more', stepsOpen ? '▴' : `+${rev.length - 1}`) : null);
+        summary.type = 'button';
+        summary.addEventListener('click', () => {
+          if (rev.length <= 1) return;
+          haptic();
+          stepsOpen = !stepsOpen;
+          renderSteps(steps);
+        });
+        const kids = [summary];
+        if (stepsOpen && rev.length > 1) {
+          const drawer = h('div', 'sess-steps-drawer');
+          for (const st of rev.slice(1)) {
+            const stAge = h('span', 'cs-a', stepAge(st));
+            labels.push([stAge, st]);
+            drawer.append(h('div', 'conv-step' + (st.running ? ' on' : ''),
+              h('span', 'cs-t', humanStepTool(st.tool)), h('span', 'cs-d', st.detail || ''), stAge));
+          }
+          kids.push(drawer);
+        }
+        stepsBox.replaceChildren(...kids);
+      };
+      const render = (forceBottom = false) => {
+        const atEnd = forceBottom || !feed.childElementCount || nearBottom();
+        const prevTop = feed.scrollTop;
+        if (data && !data.enabled) {
+          stepsBox.hidden = true;
+          feed.replaceChildren(h('p', 'chat-empty', offNote()));
+          return;
+        }
+        if (data?.unavailable) {
+          stepsBox.hidden = true;
+          feed.replaceChildren(h('p', 'chat-empty', tp('Could not read the conversation.')));
+          return;
+        }
+        const rawMessages = data?.messages || [];
+        const steps = data?.steps || [];
+        renderSteps(steps);
+        const cachedPhotos = sentPhotoCache.get(s.id) || [];
+        let seenUser = 0;
+        const enrichedMessages = rawMessages.map((m) => {
+          if (m.role !== 'user') return m;
+          const idx = seenUser++;
+          if (Array.isArray(m.images) && m.images.length) return m;
+          const txt = String(m.text || '').trim();
+          const hit = cachedPhotos.find((c) => c.userIdx === idx)
+            || (txt ? cachedPhotos.find((c) => c.text && c.text === txt) : null);
+          return hit ? { ...m, images: hit.images } : m;
+        });
+        const userCount = seenUser;
+        // Drop optimistic messages only once a new user message arrives after send time
+        if (optimistic.length) {
+          optimistic = optimistic.filter((o) => userCount <= o.baseUserCount);
+        }
+        const combined = [...enrichedMessages, ...optimistic];
+        const queued = Array.isArray(data?.queued) ? data.queued : [];
+        const liveSession = (D.work?.sessions || []).find((x) => x.id === s.id);
+        const working = (liveSession?.status || s.status) === 'busy';
+        const feedKey = JSON.stringify({ c: combined, q: queued, w: working, e: !!data });
+        if (feedKey === lastFeedKey && !forceBottom) return;
+        lastFeedKey = feedKey;
+        if (!combined.length && !queued.length) {
+          feed.replaceChildren(h('p', 'chat-empty', data ? tp('No messages yet. Say hello below!') : tp('Loading conversation…')));
+        } else {
+          const nodes = combined.map(bubble);
+          if (working) nodes.push(h('div', 'chat-working', assistantLabel() + ' is working…'));
+          queued.forEach((q, idx) => {
+            const stateLabel = q.status === 'sending' ? 'Sending now…' : q.status === 'failed' ? 'Send failed' : `Queued #${idx + 1} · Waiting`;
+            const badge = q.imagesCount > 0 ? h('span', 'chat-queued-imgs', `📷 ${q.imagesCount}`) : null;
+            const textEl = q.text ? h('div', 'chat-queued-text', q.text) : (badge ? null : h('div', 'chat-queued-text', '(Photo)'));
+            const errEl = q.error ? h('div', 'chat-queued-err', q.error) : null;
+            const flushBtn = h('button', 'chat-queued-btn now', '⚡ Send now');
+            flushBtn.type = 'button';
+            flushBtn.disabled = q.status === 'sending';
+            flushBtn.addEventListener('click', async () => {
+              haptic();
+              flushBtn.disabled = true;
+              try {
+                await fetch(API + '/work/prompt/flush?id=' + encodeURIComponent(s.id) + '&itemId=' + encodeURIComponent(q.id), {
+                  method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: PANEL_HEADERS,
+                });
+                load(true);
+              } catch (_) { toast('Could not send now', 'err'); flushBtn.disabled = false; }
+            });
+            const cancelBtn = h('button', 'chat-queued-btn cancel', '✕ Cancel');
+            cancelBtn.type = 'button';
+            cancelBtn.disabled = q.status === 'sending';
+            cancelBtn.addEventListener('click', async () => {
+              haptic();
+              cancelBtn.disabled = true;
+              try {
+                await fetch(API + '/work/prompt/queue?id=' + encodeURIComponent(s.id) + '&itemId=' + encodeURIComponent(q.id), {
+                  method: 'DELETE', credentials: 'same-origin', cache: 'no-store', headers: PANEL_HEADERS,
+                });
+                load(false);
+              } catch (_) { toast('Could not cancel', 'err'); cancelBtn.disabled = false; }
+            });
+            nodes.push(h('div', 'chat-queued-card' + (q.status === 'failed' ? ' failed' : ''),
+              h('div', 'chat-queued-head', h('span', 'chat-queued-state', stateLabel), badge),
+              textEl,
+              errEl,
+              h('div', 'chat-queued-actions', flushBtn, cancelBtn)));
+          });
+          feed.replaceChildren(...nodes);
+        }
+        if (atEnd) {
+          feed.scrollTop = feed.scrollHeight;
+          jumpBtn.hidden = true;
+        } else {
+          feed.scrollTop = prevTop;
+          jumpBtn.hidden = false;
+        }
+      };
+      feed.addEventListener('scroll', () => { if (nearBottom()) jumpBtn.hidden = true; });
+      jumpBtn.addEventListener('click', () => { feed.scrollTop = feed.scrollHeight; jumpBtn.hidden = true; });
+      for (const ev of ['touchstart', 'touchmove']) feed.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+      const load = async (forceBottom = false) => {
         const mine = ++asked;
         try {
           const d = await api('/work/conversation?id=' + encodeURIComponent(s.id), 'GET', 5000);
-          // A slower earlier request can finish after a newer one: its answer is older, and must not replace it (for
-          // example a "turned off" answer that has already been shown).
           if (gone || mine < applied) return;
           applied = mine;
-          // the messages are drawn again only when they changed, to keep the scroll position and the focus; the ages
-          // of the steps move on with the clock either way
-          if (JSON.stringify(d) !== JSON.stringify(data)) { data = d; render(); } else refreshLabels();
+          if (JSON.stringify(d) !== JSON.stringify(data)) { data = d; render(forceBottom); } else refreshLabels();
         } catch (_) {
-          if (!gone && !data) box.replaceChildren(h('p', 'session-note', tp('Could not read the conversation.')));
+          if (!gone && !data) {
+            const retry = h('button', 'shortcut-add-btn', tp('Retry'));
+            retry.type = 'button';
+            retry.addEventListener('click', () => load(true));
+            feed.replaceChildren(h('div', 'chat-empty', h('p', null, tp('Could not read the conversation.')), retry));
+          }
         }
       };
-      load();
-      const timer = setInterval(load, 3000);
-      return () => { gone = true; clearInterval(timer); };
+      render(true);
+      load(true);
+      const timer = setInterval(() => load(false), 2000);
+      return {
+        stop: () => { gone = true; clearInterval(timer); },
+        addOptimistic: (text, images) => {
+          const baseUserCount = (data?.messages || []).filter((m) => m.role === 'user').length;
+          if (Array.isArray(images) && images.length) rememberSentPhotos(s.id, baseUserCount, text, images);
+          optimistic.push({ role: 'user', text, images, at: Date.now(), pending: true, baseUserCount });
+          render(true);
+        },
+        markSent: () => {
+          for (const m of optimistic) m.pending = false;
+          render(true);
+          setTimeout(() => load(true), 600);
+          setTimeout(() => load(false), 1800);
+        },
+        queuedSent: () => {
+          optimistic.pop();
+          render(true);
+          load(true);
+          setTimeout(() => load(true), 600);
+        },
+        dropOptimistic: () => {
+          optimistic.pop();
+          render(false);
+        },
+      };
     };
     // WorkBuddy's setup check: three lines — the hook, the approval switch and the heartbeat's
     // age. All of them come from the agent's own "work" frame (D.work.workbuddy: booleans the
@@ -1993,69 +3112,162 @@ W.sessions = {
     const openDetails = (s) => {
       haptic();
       if (openDetail) { const prev = openDetail; openDetail = null; prev.dismiss(); }
-      const backdrop = h('div', 'session-backdrop');
-      const panel = h('div', 'session-panel');
-      panel.setAttribute('role', 'dialog');
-      panel.setAttribute('aria-modal', 'true');
-      const title = h('h2', null, titleOf(s));
-      const close = h('button', 'session-close', icon('x'));
-      close.setAttribute('aria-label', tp('Close session details'));
-      let stopConversation = () => {};
-      let stopUsage = () => {}; // the usage block's frame follower, stopped with the panel
+      let convHandle = null;
+      const viewport = window.visualViewport;
+      const fitChat = () => {
+        if (!viewport || !box.classList.contains('chat-expanded')) return;
+        box.style.setProperty('--chat-height', viewport.height + 'px');
+        box.style.setProperty('--chat-top', viewport.offsetTop + 'px');
+      };
+      viewport?.addEventListener('resize', fitChat);
+      viewport?.addEventListener('scroll', fitChat);
+      let stopUsage = () => {};
+      let stopVoice = () => {};
       const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
-      const dismiss = () => { stopConversation(); stopUsage(); backdrop.remove(); document.removeEventListener('keydown', onKey); if (openDetail && openDetail.dismiss === dismiss) openDetail = null; };
-      close.addEventListener('click', dismiss);
-      backdrop.addEventListener('click', (e) => { if (e.target === backdrop) dismiss(); });
-      panel.append(h('div', 'session-panel-head', h('span', null, toolIcon(s.tool), ' ', toolTitle(s.tool)), close), title);
-      const rows = [
-        ['Folder', folderOf(s) || null],
-        ['Status', statusText(s)],
-        ['Started', s.startedAt ? ageText(s.startedAt) : null],
-        ['Last activity', s.since ? ageText(s.since) : null],
-        ['Current turn', s.status === 'busy' && s.turnStartedAt ? shortDur(clockNow() - s.turnStartedAt) : null],
-        ['Model', s.model], ['Reasoning', s.effort],
-        ['Session tokens', s.totalTokens != null ? tokens(s.totalTokens) : null],
-        ['Input / output', s.inputTokens != null || s.outputTokens != null ? `${tokens(s.inputTokens)} / ${tokens(s.outputTokens)}` : null],
-        ['Cached input', s.cachedInputTokens != null ? tokens(s.cachedInputTokens) : null],
-        ['Reasoning output', s.reasoningTokens != null ? tokens(s.reasoningTokens) : null],
-        ['Last input / context window', s.lastInputTokens != null && s.contextWindow ? `${tokens(s.lastInputTokens)} / ${tokens(s.contextWindow)}` : null],
-        // Pi (and friends) without a known context window: the current context size on its own
-        ['Context', s.lastInputTokens != null && s.contextWindow == null ? tokens(s.lastInputTokens) : null],
-        // Vibe reports the context window without a last-input figure
-        ['Context window', s.lastInputTokens == null && s.contextWindow != null ? tokens(s.contextWindow) : null],
-        // Kiro bills in credits and reports how full its context is as a share, not in tokens
-        ['Session credits', s.credits != null ? (Math.round(s.credits * 100) / 100).toString() : null],
-        ['Context used', s.contextPercent != null ? Math.round(s.contextPercent) + '%' : null],
-        ['Recent tool', s.lastTool],
-      ];
-      // a small label over each value, four to a row: the facts take one line instead of four
-      panel.append(h('div', 'session-grid', rows.filter(([, value]) => value != null)
-        .map(([label, value]) => h('div', 'session-cell', h('span', null, tp(label)), h('strong', null, value)))));
-      if (s.tool === 'codex' || s.tool === 'grok' || s.tool === 'vibe' || s.tool === 'dsh' || (s.tool === 'antigravity' && s.totalTokens != null) || ((s.tool === 'pi' || s.tool === 'gentle-shell' || s.tool === 'hermes') && s.totalTokens != null)) panel.append(h('p', 'session-note', tp('Token totals are for this local session, not your account allowance.')));
+      const dismiss = () => {
+        convHandle?.stop?.();
+        stopUsage();
+        stopVoice();
+        document.removeEventListener('keydown', onKey);
+        box.classList.remove('in-detail', 'chat-expanded');
+        viewport?.removeEventListener('resize', fitChat);
+        viewport?.removeEventListener('scroll', fitChat);
+        box.style.removeProperty('--chat-height');
+        box.style.removeProperty('--chat-top');
+        window.dispatchEvent(new Event('phonebox-viewer-closed'));
+        detailView.hidden = true;
+        detailView.replaceChildren();
+        listView.hidden = false;
+        if (openDetail && openDetail.dismiss === dismiss) openDetail = null;
+      };
+
+      const backBtn = h('button', 'sess-chat-back', '←');
+      backBtn.type = 'button';
+      backBtn.setAttribute('aria-label', tp('Back to sessions'));
+      backBtn.addEventListener('click', () => { haptic(); dismiss(); });
+
+      const statusDot = h('span', 'sess-chat-dot ' + (s.status || 'idle'));
+      const titleEl = h('div', 'sess-chat-title', titleOf(s));
+      const subText = (cur) => [toolIcon(cur.tool) + ' ' + toolTitle(cur.tool), statusText(cur), folderOf(cur), cur.model].filter(Boolean).join(' · ');
+      const subEl = h('div', 'sess-chat-sub', subText(s));
+      const headMain = h('div', 'sess-chat-head-main', titleEl, subEl);
+
+      const isCompactViewport = () => !!window.matchMedia?.('(max-width: 819px), (pointer: coarse)')?.matches;
+      const syncExpandBtn = (expanded) => {
+        expandBtn.setAttribute('aria-pressed', String(expanded));
+        expandBtn.textContent = expanded ? '⤡' : '⤢';
+      };
+      const setChatExpanded = (expanded) => {
+        box.classList.toggle('chat-expanded', expanded);
+        if (expanded) fitChat();
+        else {
+          box.style.removeProperty('--chat-height');
+          box.style.removeProperty('--chat-top');
+        }
+        syncExpandBtn(expanded);
+      };
+      const expandBtn = h('button', 'sess-chat-icon-btn', '⤢');
+      expandBtn.type = 'button';
+      expandBtn.setAttribute('aria-label', 'Expand chat on page');
+      expandBtn.setAttribute('aria-pressed', 'false');
+      expandBtn.addEventListener('click', () => {
+        haptic();
+        setChatExpanded(!box.classList.contains('chat-expanded'));
+      });
+      if (isCompactViewport()) setChatExpanded(true);
+
+      const infoDrawer = h('div', 'sess-chat-info');
+      infoDrawer.hidden = true;
+      const infoBtn = h('button', 'sess-chat-icon-btn', 'ⓘ');
+      infoBtn.type = 'button';
+      infoBtn.setAttribute('aria-label', tp('Session details'));
+      infoBtn.setAttribute('aria-expanded', 'false');
+      infoBtn.addEventListener('click', () => {
+        haptic();
+        infoDrawer.hidden = !infoDrawer.hidden;
+        infoBtn.setAttribute('aria-expanded', String(!infoDrawer.hidden));
+      });
+
+      const header = h('div', 'sess-chat-head', backBtn, statusDot, headMain, expandBtn, infoBtn);
+
+      const fillInfo = (cur) => {
+        const rows = [
+          ['Folder', folderOf(cur) || null],
+          ['Status', statusText(cur)],
+          ['Started', cur.startedAt ? ageText(cur.startedAt) : null],
+          ['Last activity', cur.since ? ageText(cur.since) : null],
+          ['Current turn', cur.status === 'busy' && cur.turnStartedAt ? shortDur(clockNow() - cur.turnStartedAt) : null],
+          ['Model', cur.model], ['Reasoning', cur.effort],
+          ['Session tokens', cur.totalTokens != null ? tokens(cur.totalTokens) : null],
+          ['Input / output', cur.inputTokens != null || cur.outputTokens != null ? `${tokens(cur.inputTokens)} / ${tokens(cur.outputTokens)}` : null],
+          ['Cached input', cur.cachedInputTokens != null ? tokens(cur.cachedInputTokens) : null],
+          ['Reasoning output', cur.reasoningTokens != null ? tokens(cur.reasoningTokens) : null],
+          ['Last input / context window', cur.lastInputTokens != null && cur.contextWindow ? `${tokens(cur.lastInputTokens)} / ${tokens(cur.contextWindow)}` : null],
+          ['Context', cur.lastInputTokens != null && cur.contextWindow == null ? tokens(cur.lastInputTokens) : null],
+          ['Context window', cur.lastInputTokens == null && cur.contextWindow != null ? tokens(cur.contextWindow) : null],
+          ['Session credits', cur.credits != null ? (Math.round(cur.credits * 100) / 100).toString() : null],
+          ['Context used', cur.contextPercent != null ? Math.round(cur.contextPercent) + '%' : null],
+          ['Recent tool', cur.lastTool],
+        ];
+        const parts = [h('div', 'session-grid', rows.filter(([, value]) => value != null)
+          .map(([label, value]) => h('div', 'session-cell', h('span', null, tp(label)), h('strong', null, value))))];
+        if (cur.tool === 'codex' || cur.tool === 'grok' || cur.tool === 'vibe' || cur.tool === 'dsh' || (cur.tool === 'antigravity' && cur.totalTokens != null) || ((cur.tool === 'pi' || cur.tool === 'gentle-shell' || cur.tool === 'hermes') && cur.totalTokens != null)) {
+          parts.push(h('p', 'session-note', tp('Token totals are for this local session, not your account allowance.')));
+        }
+        if (cur.tool === 'kiro' && cur.credits != null) {
+          parts.push(h('p', 'session-note', tp('Credits are for this session; the plan\'s usage is on the AI quotas widget.')));
+        }
+        infoDrawer.replaceChildren(...parts);
+      };
+      fillInfo(s);
+
+      detailView.replaceChildren(header, infoDrawer);
       if (s.tool === 'workbuddy') {
-        stopConversation = workbuddyCheck(panel, s);
-        // this task's own usage under the check card, fetched from that task's transcript
-        stopUsage = workbuddyUsage(panel, s);
+        const wbStop = workbuddyCheck(detailView, s);
+        convHandle = { stop: wbStop };
+        stopUsage = workbuddyUsage(detailView, s);
       }
-      // WorkBuddy step list: each step's name and status, shown when titles are shared
       const prog = D.work?.progress?.[s.id];
       if (prog && prog.steps && prog.steps.length > 0) {
-        panel.append(h('div', 'session-section', tp('Steps')));
-        const list = h('div', 'session-steps');
+        const stepsSec = h('div', 'sess-wb-steps', h('div', 'session-section', tp('Steps')));
+        const sList = h('div', 'session-steps');
         for (const step of prog.steps) {
           const mark = step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◌' : '○';
-          const cls = 'step-row step-' + step.status;
-          const sub = step.subject || '—';
-          list.append(h('div', cls, h('span', 'step-mark', mark), h('span', 'step-subject', sub)));
+          sList.append(h('div', 'step-row step-' + step.status, h('span', 'step-mark', mark), h('span', 'step-subject', step.subject || '—')));
         }
-        panel.append(list);
+        stepsSec.append(sList);
+        detailView.append(stepsSec);
       }
-      if (s.tool === 'kiro' && s.credits != null) panel.append(h('p', 'session-note', tp('Credits are for this session; the plan\'s usage is on the AI quotas widget.')));
-      if (s.tool === 'claude' || s.tool === 'kiro' || s.tool === 'opencode' || s.tool === 'dsh') stopConversation = conversationSection(panel, s);
-      // The OpenCode chat field lives in this panel, only while the switch is on, and always targets THIS
-      // session's id (no fallback). The native bridge only; the reply appears in the conversation above on
-      // its own poll, so nothing here needs to refresh it.
-      if (s.tool === 'opencode' && cfg.opencode?.chat === true && bridge?.postOpencodeChat) {
+      if (s.tool === 'claude' || s.tool === 'kiro' || s.tool === 'opencode' || s.tool === 'dsh' || s.tool === 'antigravity' || s.tool === 'codex') {
+        convHandle = conversationSection(detailView, s);
+      } else if (s.tool !== 'workbuddy') {
+        infoDrawer.hidden = false;
+        infoBtn.setAttribute('aria-expanded', 'true');
+      }
+
+      if (s.tool === 'claude' || s.tool === 'antigravity' || s.tool === 'codex') {
+        const label = s.tool === 'codex' ? 'Codex' : s.tool === 'claude' ? 'Claude' : 'Antigravity';
+        const replyComp = buildComposer({
+          agent: s.tool,
+          sessionId: s.id,
+          allowQueue: true,
+          compact: true,
+          rows: 1,
+          placeholder: `Message ${label} in this chat (EN / عربي)…`,
+          sendLabel: 'Send',
+          onSending: (text, _ag, _mode, images) => convHandle?.addOptimistic?.(text, images),
+          onSent: (res) => res?.queued ? convHandle?.queuedSent?.() : convHandle?.markSent?.(),
+          onError: () => convHandle?.dropOptimistic?.(),
+        });
+        stopVoice = replyComp.stop;
+        const replyInput = replyComp.el.querySelector('.agent-compose-input');
+        replyInput?.addEventListener('focus', () => {
+          if (isCompactViewport() && !box.classList.contains('chat-expanded')) setChatExpanded(true);
+          fitChat();
+          setTimeout(fitChat, 120);
+        });
+        detailView.append(h('div', 'sess-chat-composer', replyComp.el));
+      } else if (s.tool === 'opencode' && cfg.opencode?.chat === true && bridge?.postOpencodeChat) {
         const sessionId = s.id.startsWith('opencode:') ? s.id.slice('opencode:'.length) : s.id;
         const field = h('textarea', 'oc-field');
         field.rows = 1;
@@ -2064,7 +3276,7 @@ W.sessions = {
         const sendBtn = h('button', 'oc-send', tp('Send'));
         sendBtn.type = 'button';
         const note = h('div', 'oc-note');
-        panel.append(h('div', 'oc-chat-row', field, sendBtn), note);
+        detailView.append(h('div', 'oc-chat-row', field, sendBtn), note);
         let sending = false;
         const say = (text, bad = false) => { note.textContent = text || ''; note.hidden = !text; note.classList.toggle('bad', bad); };
         const send = async () => {
@@ -2078,7 +3290,6 @@ W.sessions = {
           const body = JSON.stringify({ sessionId, text });
           try {
             if (!bridge?.postOpencodeChat) throw new Error('Native bridge unavailable');
-            // one JSON answer: {ok:true} when the prompt was handed over, {error:"code"} on a refusal
             const requestId = ++ocChatNativeRequestId;
             pendingNative = requestId;
             const native = await new Promise((resolve, reject) => {
@@ -2097,7 +3308,6 @@ W.sessions = {
           } finally {
             sending = false;
             sendBtn.disabled = false;
-            // the draft is cleared only on a delivered turn (ok:true); a refusal or a failure keeps it
             if (delivered && field.value.trim() === text) field.value = '';
           }
         };
@@ -2106,11 +3316,23 @@ W.sessions = {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); }
         });
       }
-      backdrop.append(panel);
-      document.body.append(backdrop);
-      close.focus();
+
+      listView.hidden = true;
+      detailView.hidden = false;
+      box.classList.add('in-detail');
       document.addEventListener('keydown', onKey);
-      openDetail = { id: s.id, titleEl: title, hadTitle: !!s.title, dismiss };
+      openDetail = {
+        id: s.id,
+        titleEl,
+        hadTitle: !!s.title,
+        sync: (cur) => {
+          titleEl.textContent = titleOf(cur);
+          subEl.textContent = subText(cur);
+          statusDot.className = 'sess-chat-dot ' + (cur.status || 'idle');
+          fillInfo(cur);
+        },
+        dismiss,
+      };
     };
     // The edition filter's buttons repaint the list through this (#2027): the method
     // form below is not in scope where the buttons are built, so a named function
@@ -2328,10 +3550,11 @@ W.sessions = {
         if (openDetail) {
           const s = sessions.find((x) => x.id === openDetail.id);
           if (s && openDetail.hadTitle && !s.title) { const d = openDetail; openDetail = null; d.dismiss(); }
-          else if (s) { openDetail.titleEl.textContent = titleOf(s); openDetail.hadTitle = !!s.title; }
+          else if (s) { openDetail.sync?.(s); openDetail.hadTitle = !!s.title; }
         }
     };
     const destroy = () => {
+      openDetail?.dismiss();
       // a native request still in flight is cancelled with the widget; its promise is released so the turn ends
       if (pendingNative) {
         const id = pendingNative;
@@ -2751,12 +3974,242 @@ function applyCycles(root) {
   });
 }
 
+// Older agents don't send isControl. Keep their known built-in keys grouped without
+// ever moving command strings into the panel configuration.
+const legacyControls = /^(mute|lock|monitor-?off|mic-?mute|wake|shutdown|restart|sleep|volume-(up|down))$/i;
+function isPcControl(shortcut) {
+  return shortcut.isControl ?? (shortcut.toggle || shortcut.cycle || legacyControls.test(shortcut.id));
+}
+
+const winAppPickerState = { open: false, mode: 'apps', projectTool: 'antigravity', query: '', customPath: '', customLabel: '', scrollTop: 0 };
+
+function showShortcutDashboard(box, list) {
+  const apps = list.filter(s => !isPcControl(s));
+  const controls = list.filter(isPcControl);
+  const nav = () => h('button', 'shortcut-rail-nav');
+  const previous = nav(), next = nav();
+  previous.textContent = '‹'; next.textContent = '›';
+  previous.setAttribute('aria-label', tp('Previous apps'));
+  next.setAttribute('aria-label', tp('More apps'));
+
+  const addBtn = h('button', 'shortcut-add-btn', winAppPickerState.open && winAppPickerState.mode === 'apps' ? 'Done' : '+ Add app');
+  addBtn.type = 'button';
+  addBtn.setAttribute('aria-expanded', String(winAppPickerState.open && winAppPickerState.mode === 'apps'));
+  const projBtn = h('button', 'shortcut-add-btn', winAppPickerState.open && winAppPickerState.mode === 'projects' ? 'Done' : '+ Project');
+  projBtn.type = 'button';
+  projBtn.title = 'Open or pin an Antigravity or Codex project folder';
+  projBtn.setAttribute('aria-expanded', String(winAppPickerState.open && winAppPickerState.mode === 'projects'));
+
+  const picker = h('div', 'shortcut-winapps-picker');
+  picker.hidden = !(winAppPickerState.open && winAppPickerState.mode === 'apps');
+
+  const dashProjState = {
+    get tool() { return winAppPickerState.projectTool; },
+    set tool(v) { winAppPickerState.projectTool = v; },
+    get query() { return winAppPickerState.query; },
+    set query(v) { winAppPickerState.query = v; },
+    get customPath() { return winAppPickerState.customPath; },
+    set customPath(v) { winAppPickerState.customPath = v; },
+    get customLabel() { return winAppPickerState.customLabel; },
+    set customLabel(v) { winAppPickerState.customLabel = v; },
+    get scrollTop() { return winAppPickerState.scrollTop; },
+    set scrollTop(v) { winAppPickerState.scrollTop = v; },
+    cache: sharedProjectState.cache,
+    exeFound: sharedProjectState.exeFound,
+    loading: sharedProjectState.loading,
+  };
+  const projOpener = createProjectOpener({ allowPin: true, state: dashProjState });
+  projOpener.el.classList.add('shortcut-winapps-picker');
+  projOpener.el.hidden = !(winAppPickerState.open && winAppPickerState.mode === 'projects');
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'shortcut-winapps-search';
+  search.placeholder = 'Search installed Windows apps…';
+  search.setAttribute('aria-label', 'Search shortcuts');
+  search.value = winAppPickerState.query;
+  const pickerList = h('div', 'shortcut-winapps-list');
+  const pickerStatus = h('div', 'shortcut-winapps-status');
+  picker.append(search, pickerStatus, pickerList);
+  for (const ev of ['pointerdown', 'touchstart', 'click']) picker.addEventListener(ev, (e) => e.stopPropagation());
+
+  let winApps = null;
+  let loadingApps = false;
+
+  const renderAppsPicker = () => {
+    winAppPickerState.query = search.value;
+    const q = search.value.trim().toLowerCase();
+    const items = (winApps || []).filter(a => !q || a.name.toLowerCase().includes(q));
+    if (!items.length) {
+      pickerList.replaceChildren(h('div', 'shortcut-winapps-empty', winApps ? 'No matching Windows apps.' : 'Loading Windows apps…'));
+      return;
+    }
+    const rows = items.map(app => {
+      const btn = h('button', 'shortcut-winapps-action' + (app.removable ? ' remove' : app.added ? ' added' : ''),
+        app.removable ? 'Remove' : app.added ? 'Added' : '+ Add');
+      btn.type = 'button';
+      btn.disabled = app.added && !app.removable;
+      btn.addEventListener('click', async () => {
+        haptic();
+        pickerStatus.textContent = '';
+        btn.disabled = true;
+        const op = app.removable ? 'remove' : 'add';
+        btn.textContent = op === 'add' ? 'Adding…' : 'Removing…';
+        try {
+          const r = await fetch(API + '/shortcuts/windows-apps/' + op + '?id=' + encodeURIComponent(app.id), {
+            method: 'POST', credentials: 'same-origin', cache: 'no-store',
+            headers: { ...PANEL_HEADERS },
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || 'Could not update shortcuts.');
+          if (op === 'add') { app.added = true; app.removable = true; toast('Added ' + app.name, 'ok'); }
+          else { app.added = false; app.removable = false; toast('Removed ' + app.name, 'ok'); }
+          renderAppsPicker();
+        } catch (e) {
+          pickerStatus.textContent = e.message || 'Could not update shortcuts.';
+          renderAppsPicker();
+        }
+      });
+      const launch = h('button', 'shortcut-winapps-action', 'Open');
+      launch.type = 'button';
+      launch.setAttribute('aria-label', 'Open ' + app.name);
+      launch.addEventListener('click', async () => {
+        launch.disabled = true;
+        try {
+          const r = await fetch(API + '/shortcuts/windows-apps/open?id=' + encodeURIComponent(app.id),
+            { method: 'POST', headers: PANEL_HEADERS, credentials: 'same-origin' });
+          if (!r.ok) throw Error();
+          toast('Opening ' + app.name, 'ok');
+        } catch { toast('Could not open ' + app.name, 'err'); }
+        finally { launch.disabled = false; }
+      });
+      return h('div', 'shortcut-winapps-row', h('span', 'shortcut-winapps-name', app.name), launch, btn);
+    });
+    pickerList.replaceChildren(...rows);
+    if (winAppPickerState.scrollTop) pickerList.scrollTop = winAppPickerState.scrollTop;
+  };
+
+  pickerList.addEventListener('scroll', () => { winAppPickerState.scrollTop = pickerList.scrollTop; }, { passive: true });
+  const loadWinApps = async () => {
+    if (loadingApps) return;
+    loadingApps = true;
+    pickerStatus.textContent = '';
+    if (!winApps) pickerList.replaceChildren(h('div', 'shortcut-winapps-empty', 'Loading installed Windows apps…'));
+    try {
+      const d = await api('/shortcuts/windows-apps', 'GET', 8000);
+      if (!d.supported) {
+        pickerList.replaceChildren(h('div', 'shortcut-winapps-empty', 'Windows app catalog is only available on Windows PCs.'));
+        return;
+      }
+      winApps = d.apps || [];
+      if (winAppPickerState.mode === 'apps') renderAppsPicker();
+    } catch (_) {
+      pickerStatus.textContent = 'Could not load installed Windows apps.';
+      const retry = h('button', 'shortcut-add-btn', 'Retry');
+      retry.type = 'button';
+      retry.addEventListener('click', loadWinApps);
+      pickerList.replaceChildren(h('div', 'shortcut-winapps-empty', retry));
+    } finally {
+      loadingApps = false;
+    }
+  };
+
+  search.addEventListener('input', renderAppsPicker);
+
+  const rail = h('div', 'shortcut-apps-rail', ...apps.map(keyButton));
+  rail.setAttribute('role', 'region');
+  rail.setAttribute('aria-label', tp('Apps'));
+  const headTools = h('div', 'shortcut-rail-tools', projBtn, addBtn, apps.length ? previous : null, apps.length ? next : null);
+  const appsShelf = h('section', 'shortcut-shelf shortcut-apps-shelf',
+    h('header', 'shortcut-shelf-head', h('h2', null, tp('Apps')), headTools),
+    picker,
+    projOpener.el,
+    apps.length ? rail : h('div', 'empty', tp('Add app shortcuts with + Add app.')));
+  const controlsShelf = h('section', 'shortcut-shelf shortcut-controls-shelf',
+    h('header', 'shortcut-shelf-head', h('h2', null, tp('PC controls'))),
+    controls.length ? h('div', 'shortcut-action-grid', ...controls.map(keyButton))
+      : h('div', 'empty', tp('Add PC controls in Settings.')));
+  const panels = h('div', 'shortcut-dashboard' + (winAppPickerState.open ? ' picker-open' : ''), appsShelf, controlsShelf);
+  const syncPickerLayout = () => {
+    const isOpen = winAppPickerState.open;
+    const isProj = isOpen && winAppPickerState.mode === 'projects';
+    const isApps = isOpen && winAppPickerState.mode === 'apps';
+    panels.classList.toggle('picker-open', isOpen);
+    picker.hidden = !isApps;
+    projOpener.el.hidden = !isProj;
+    addBtn.setAttribute('aria-expanded', String(isApps));
+    addBtn.textContent = isApps ? 'Done' : '+ Add app';
+    projBtn.setAttribute('aria-expanded', String(isProj));
+    projBtn.textContent = isProj ? 'Done' : '+ Project';
+  };
+  const toggleMode = (mode) => {
+    haptic();
+    if (winAppPickerState.open && winAppPickerState.mode === mode) {
+      winAppPickerState.open = false;
+      winAppPickerState.query = '';
+      winAppPickerState.scrollTop = 0;
+      search.value = '';
+      projOpener.clearSearch();
+    } else {
+      winAppPickerState.open = true;
+      winAppPickerState.mode = mode;
+      winAppPickerState.scrollTop = 0;
+      pickerStatus.textContent = '';
+    }
+    syncPickerLayout();
+    if (winAppPickerState.open) {
+      if (winAppPickerState.mode === 'projects') {
+        projOpener.open(winAppPickerState.projectTool);
+      } else {
+        if (winApps) renderAppsPicker();
+        loadWinApps();
+        if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) search.focus();
+      }
+    }
+  };
+  addBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMode('apps'); });
+  projBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMode('projects'); });
+  if (winAppPickerState.open) {
+    if (winAppPickerState.mode === 'projects') projOpener.open(winAppPickerState.projectTool);
+    else loadWinApps();
+  }
+  box.append(panels);
+  if (apps.length) {
+    const syncNav = () => {
+      const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
+      const at = Math.abs(rail.scrollLeft);
+      previous.disabled = at < 2;
+      next.disabled = at >= max - 2;
+      previous.hidden = next.hidden = max < 2;
+    };
+    const slide = (forward) => {
+      const direction = getComputedStyle(rail).direction === 'rtl' ? -1 : 1;
+      const amount = Math.round(rail.clientWidth * .8) * (forward ? direction : -direction);
+      rail.scrollBy({ left: amount, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    };
+    previous.onclick = () => slide(false);
+    next.onclick = () => slide(true);
+    rail.addEventListener('scroll', syncNav, { passive: true });
+    let navRaf = 0;
+    const scheduleSyncNav = () => {
+      if (navRaf) return;
+      navRaf = requestAnimationFrame(() => { navRaf = 0; if (rail.isConnected) syncNav(); });
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleSyncNav);
+    observer?.observe(rail);
+    requestAnimationFrame(syncNav);
+    return { update: () => applyToggles(box), destroy: () => { if (navRaf) { cancelAnimationFrame(navRaf); navRaf = 0; } observer?.disconnect(); } };
+  }
+  return { update: () => applyToggles(box) };
+}
+
 W.shortcuts = {
   needs: ['state'],
-  create(box, { o }) {
+  create(box, { o, page }) {
     const all = cfg.shortcuts || [];
     const ids = Array.isArray(o.ids) && o.ids.length ? o.ids : null;
     const list = ids ? ids.map((id) => all.find((s) => s.id === id)).filter(Boolean) : all;
+    if (isShortcutDashboard(page)) return showShortcutDashboard(box, list);
     if (!list.length) {
       box.append(h('div', 'empty', all.length ? t('w.shortcutsMissing') : t('w.shortcutsWait')));
       return {};
@@ -3394,10 +4847,15 @@ W.pagebuttons = {
       const value = `repeat(${best}, minmax(0, 1fr))`;
       if (value !== fitted) { fitted = value; list.style.gridTemplateColumns = value; }
     };
-    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    let fitRaf = 0;
+    const scheduleFit = () => {
+      if (fitRaf) return;
+      fitRaf = requestAnimationFrame(() => { fitRaf = 0; if (list.isConnected) fit(); });
+    };
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleFit) : null;
     watch?.observe(list);
     render();
-    return { update: render, destroy() { watch?.disconnect(); } };
+    return { update: render, destroy() { if (fitRaf) { cancelAnimationFrame(fitRaf); fitRaf = 0; } watch?.disconnect(); } };
   },
 };
 

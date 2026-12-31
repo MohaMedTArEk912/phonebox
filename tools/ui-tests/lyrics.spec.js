@@ -11,11 +11,64 @@ async function showPage(page, widgets, display = {}) {
   await page.reload();
 }
 
+async function showHomeLyricsView(page, lookupOptions) {
+  await page.goto('/panel/style.css');
+  await page.evaluate((options) => {
+    localStorage.clear();
+    const pages = [
+      { id: 'home', title: 'Home', widgets: [{ id: 'media', type: 'media', x: 0, y: 0, w: 12, h: 6, options: {} }] },
+      { id: 'spotify', title: 'Spotify', widgets: [{ id: 'library', type: 'spotify-library', x: 0, y: 0, w: 12, h: 6, options: {} }] },
+    ];
+    if (options) pages.push({ id: 'lyrics', title: 'Lyrics', widgets: [{ id: 'l', type: 'lyrics', x: 0, y: 0, w: 12, h: 6, options }] });
+    localStorage.setItem('pb-demo-config', JSON.stringify({ night: { enabled: false }, shortcuts: [], pages }));
+  }, lookupOptions);
+  await page.goto('/panel/');
+}
+
 function watchErrors(page) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   return errors;
 }
+
+test('home lyrics view shows lookup-off without making a request when no widget opted in', async ({ page }) => {
+  await showHomeLyricsView(page, null);
+  await page.evaluate(() => {
+    window.__lyricsRequests = 0;
+    const real = window.fetch.bind(window);
+    window.fetch = (url, ...args) => {
+      if (String(url).includes('/api/lyrics')) window.__lyricsRequests++;
+      return real(url, ...args);
+    };
+  });
+  await page.getByRole('button', { name: 'Synced lyrics' }).click();
+  const view = page.getByRole('dialog', { name: 'Synced lyrics' });
+  await expect(view.locator('.lyrics-view-note')).toHaveText('Turn on “Look up lyrics on LRCLIB” in this widget’s options');
+  expect(await page.evaluate(() => window.__lyricsRequests)).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(view).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Synced lyrics' })).toBeFocused();
+});
+
+test('home lyrics view follows timed lines, displays plain lyrics and closes with Escape', async ({ page }) => {
+  const errors = watchErrors(page);
+  await showHomeLyricsView(page, { lookup: true });
+  await page.getByRole('button', { name: 'Synced lyrics' }).click();
+  const view = page.getByRole('dialog', { name: 'Synced lyrics' });
+  await expect(view).toHaveClass(/timed/);
+  await expect(view.locator('.lyrics-view-list .lyric-view-line')).toHaveCount(20);
+  await expect(view.locator('.lyric-view-line.now')).toHaveCount(1);
+  await expect(view.locator('.lyrics-view-credit')).toHaveText('LRCLIB');
+
+  await page.evaluate(() => fetch('/agent/api/media/next', { method: 'POST' }));
+  await expect(view).toHaveClass(/plain/, { timeout: 8000 });
+  await expect(view.locator('.lyrics-view-note')).toHaveText('These lyrics are not timed');
+  await expect(view.locator('.lyrics-view-list .lyric-view-line')).not.toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(view).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Synced lyrics' })).toBeFocused();
+  expect(errors).toEqual([]);
+});
 
 test('LRC lyrics are read in time order and the sung line is found by position', async ({ page }) => {
   await page.goto('/panel/');
@@ -28,6 +81,18 @@ test('LRC lyrics are read in time order and the sung line is found by position',
     { ms: 1000, text: 'chorus' }, { ms: 10500, text: 'second' }, { ms: 20000, text: 'third' }, { ms: 30250, text: 'colon' }, { ms: 40000, text: 'sing [with me]' }, { ms: 62000, text: 'chorus' },
   ]);
   expect(out.at).toEqual([-1, 0, 0, 1, 5]);
+});
+
+test('the lyrics widget credits the provider returned by the agent', async ({ page }) => {
+  // The demo implements /lyrics in memory, before any network request.
+  await page.route('**/demo.js*', async route => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace("if (path === '/api/lyrics') {",
+      "if (path === '/api/lyrics') { return json({ status: 'ok', plain: 'fallback words', source: 'Lyrics.ovh' });");
+    await route.fulfill({ response, body });
+  });
+  await showPage(page, [{ id: 'l', type: 'lyrics', x: 0, y: 0, w: 12, h: 6, options: { lookup: true } }]);
+  await expect(page.locator('.w-lyrics .ly-credit')).toHaveText('Lyrics.ovh');
 });
 
 test('the Synced lyrics widget follows the song, shows plain lyrics and says when there are none', async ({ page }) => {
@@ -306,6 +371,94 @@ test('a tap on a synced line plays the song from that line, after the timing off
   await page.keyboard.press('Enter');
   await expect(sixth).toHaveClass(/\bnow\b/);
   expect(errors).toEqual([]);
+});
+
+test('lyrics-only page remembers its background and custom lyrics', async ({ page }) => {
+  await showPage(page, [{ id: 'l', type: 'lyrics', x: 0, y: 0, w: 12, h: 6, options: { lookup: true, theme: 'brat' } }]);
+  await expect(page.locator('.ly-line').first()).toBeVisible();
+  await page.locator('.ly-options').click();
+  await page.getByRole('button', { name: 'Rose', exact: true }).click();
+  await page.locator('.ly-options').click();
+  await page.locator('.ly-editor textarea').fill('Example custom line');
+  await page.getByRole('button', { name: 'Save lyrics' }).click();
+  await page.reload();
+  await expect(page.locator('.ly-line').first()).toHaveText('Example custom line');
+  await expect(page.locator('.w-lyrics')).toHaveCSS('background-color', 'rgb(255, 180, 202)');
+});
+
+test('frameless Brat lyrics only show the current phrase over the wallpaper', async ({ page }) => {
+  await showPage(page, [{ id: 'l', type: 'lyrics', x: 0, y: 0, w: 12, h: 6, options: { lookup: true, theme: 'brat', wallpaperOnly: true } }]);
+  await expect(page.locator('.brat-row').first()).toBeVisible({timeout:15000});
+  await expect(page.locator('.ly-list')).toBeHidden();
+  await expect(page.locator('.w-lyrics')).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await expect(page.locator('#dots')).toBeHidden();
+  await page.locator('.w-lyrics').dblclick();
+  await expect(page.locator('.ly-editor')).toBeVisible();
+});
+
+test('Brat reveals line-only words progressively and respects real timing and seeks', async ({ page }) => {
+  await page.goto('/panel/');
+  const values = await page.evaluate(async () => {
+    const { bratCues, lyricAt } = await import('/panel/widgets/lyrics.js');
+    const line = { ms: 1000, text: 'one two six' };
+    const estimated = bratCues(line, 2500, 9000);
+    const actual = bratCues(line, 2500, 9000, [{ms:1000,text:'one '},{ms:1100,text:'two '},{ms:2200,text:'six'}]);
+    const phrase = (cues, pos) => cues.slice(0, lyricAt(cues, pos)+1).map(p => p.text).join('').trim();
+    return [
+      ...[999,1000,1500,2000,2000,1050].map(pos => phrase(estimated, pos)),
+      phrase(actual, 1150), phrase(actual, 2100),
+      phrase(bratCues(line, undefined, 1900), 1650),
+      phrase(bratCues(line, 50000, 90000), 3000),
+      phrase(bratCues(line, 2500, 9000, [{ms:1000,text:line.text}]), 1000),
+      bratCues({ ms: 500, text: '' }, 800, 9000).length
+    ];
+  });
+  expect(values).toEqual(['','one','one two','one two six','one two six','one','one two','one two','one two six','one two six','one',0]);
+});
+
+test('Brat keeps narrow words proportional and joins timed syllables', async ({page})=>{
+  await page.route('**/demo.js*',async route=>{
+    const response=await route.fetch();
+    const body=(await response.text()).replace("if (path === '/api/lyrics') {",
+      "if (path === '/api/lyrics') { return json({status:'ok',synced:'[00:00.00]i'});");
+    await route.fulfill({response,body});
+  });
+  await showPage(page,[{id:'l',type:'lyrics',x:0,y:0,w:12,h:6,options:{lookup:true,theme:'brat',wallpaperOnly:true}}]);
+  const row=page.locator('.brat-row');
+  await expect(row).toHaveText('i');
+  const rect=await row.boundingBox();
+  expect(rect.width/rect.height).toBeLessThan(.4);
+  const tokens=await page.evaluate(async()=>{
+    const {bratCues}=await import('/panel/widgets/lyrics.js');
+    return bratCues({text:'sunlight falls',ms:100},1800,2000,[{ms:100,text:'sun'},{ms:300,text:'light'},{ms:700,text:'falls'}]);
+  });
+  expect(tokens).toEqual([{ms:100,text:'sunlight '},{ms:700,text:'falls'}]);
+});
+
+test('Brat keeps Arabic words stable through clock jitter and follows a backward seek', async ({page}) => {
+  await page.route('**/demo.js*', async route => {
+    const response = await route.fetch();
+    const answer = {status:'ok', synced:'[00:00.00]نور جميل\n[00:03.00]ليل',
+      cues:[[{ms:0,text:'نور '},{ms:1000,text:'جميل'}],[{ms:3000,text:'ليل'}]]};
+    const body = (await response.text()).replace("if (path === '/api/lyrics') {",
+      "if (path === '/api/lyrics') { return json(" + JSON.stringify(answer) + ");");
+    await route.fulfill({response,body});
+  });
+  await showPage(page,[{id:'l',type:'lyrics',x:0,y:0,w:12,h:6,options:{lookup:true,theme:'brat',wallpaperOnly:true}}]);
+  await expect(page.locator('.brat-row').first()).toBeVisible();
+  const result = await page.evaluate(async () => {
+    const main = await import('./main.js');
+    const read = (posMs,playing=true) => {
+      main.setMediaState({...main.media,playing,posMs,ageMs:0});
+      return Array.from(document.querySelectorAll('.brat-row'),x=>x.textContent).join(' ');
+    };
+    const start = read(300);
+    const first = document.querySelector('.brat-row');
+    const second = read(1030);
+    const stable = first === document.querySelector('.brat-row');
+    return [start,second,stable,read(975),read(3500),read(200),read(1050),read(975,false)];
+  });
+  expect(result).toEqual(['نور','نور جميل',true,'نور جميل','ليل','نور','نور جميل','نور']);
 });
 
 test('going idle resets the fetcher so the same track coming back is looked up again', async ({ page }) => {

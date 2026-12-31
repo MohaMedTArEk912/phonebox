@@ -469,19 +469,21 @@ public sealed partial class QuotaMonitor
         // through print mode. With agy 1.5.30 the print-mode `/usage` reply held no quota the agent could read, while
         // `agy usage --json` returned all four windows (#1683). Older versions keep the print-mode command, since an
         // unknown subcommand there could be taken as a prompt.
-        var usageStart = parsed >= AntigravityUsageSubcommandVersion
+        var modernUsage = parsed >= AntigravityUsageSubcommandVersion;
+        var usageTimeout = TimeSpan.FromSeconds(modernUsage ? 20 : 60);
+        var usageStart = modernUsage
             ? Start("usage", "--json")
             : Start("-p", "/usage", "--output-format", "json", "--print-timeout", "15s");
         ToolProcess.Result result;
         if (run is null)
         {
-            var usageRun = await RunAntigravityUsageProcessAsync(usageStart, TimeSpan.FromSeconds(20), ct);
+            var usageRun = await RunAntigravityUsageProcessAsync(usageStart, usageTimeout, ct);
             if (usageRun.AuthRequired || usageRun.Result is null)
                 return new AntigravityCliRead(AntigravityCliOutcome.AuthRequired, null);
             result = usageRun.Result;
         }
         else
-            result = await run(usageStart, TimeSpan.FromSeconds(20), ct);
+            result = await run(usageStart, usageTimeout, ct);
 
         // A valid usage reply wins over sign-in wording elsewhere in the run (#1535).
         if (AntigravityUsageLimits(result.Output) is { } usage)

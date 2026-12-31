@@ -179,6 +179,14 @@ class MainActivity : Activity(), SensorEventListener {
     }
     private val haVoiceTts by haVoiceTtsLazy
     private lateinit var link: AgentLink
+    private val speakerPlayerLazy = lazy {
+        PhoneSpeakerPlayer(this, link) { running ->
+            runOnUiThread {
+                if (!destroyed) web.evaluateJavascript("window.onPhoneSpeakerChanged && window.onPhoneSpeakerChanged($running)", null)
+            }
+        }
+    }
+    private val speakerPlayer by speakerPlayerLazy
     // The other paired computers' waiting cards, for the panel's banner (#2169): asked only while the panel is on screen
     // and not released by standby, and only while the panel wants them (its Display switch, not the night screen)
     private val otherPcsWatchLazy = lazy {
@@ -333,6 +341,14 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var standbyAgentDataAt = 0L   // elapsedRealtime of the agent's last answer, either transport
     @Volatile private var standbyUsbLink = false    // an enumerated USB data link proves that computer is running
     @Volatile private var standbyPlugged = true     // USB charge state: the "power" criterion, and probe timing
+    private var wifiNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private val panelWifiLock by lazy {
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as? android.net.wifi.WifiManager
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            else android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        try { wifi?.createWifiLock(mode, "PhoneBox:panel")?.apply { setReferenceCounted(false) } } catch (_: Exception) { null }
+    }
     @Volatile private var standbyHostAlive = true   // what standby acts on; reconciled by standbyTick
     @Volatile private var standbyFromAgent = false  // have we read display.standby from the agent yet?
     @Volatile private var standbyHostLocked = false // the agent says the computer's session is locked (Windows lock option)
@@ -465,6 +481,22 @@ class MainActivity : Activity(), SensorEventListener {
                 if (up == standbyUsbLink) return
                 standbyUsbLink = up
                 Log.i("PhoneBox", "power standby: USB data link -> $up")
+                if (!up) {
+                    link.markUsbDisconnected()
+                    if (link.route == AgentLink.Route.USB) stream.reconnectNow()
+                } else {
+                    for (delayMs in longArrayOf(1500L, 4000L)) {
+                        standbyHandler.postDelayed({
+                            if (destroyed || !standbyUsbLink || link.route == AgentLink.Route.USB) return@postDelayed
+                            Thread({
+                                if (!destroyed && standbyUsbLink && link.route != AgentLink.Route.USB && link.isUsbReady()) {
+                                    Log.i("PhoneBox", "USB tunnel ready: upgrading route from ${link.route} to USB")
+                                    stream.reconnectNow()
+                                }
+                            }, "pb-usb-upgrade").apply { isDaemon = true }.start()
+                        }, delayMs)
+                    }
+                }
                 standbyHandler.removeCallbacks(standbyTick)
                 standbyHandler.post(standbyTick)
             }
@@ -634,11 +666,25 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    private fun allowShowOverLockScreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+
     /** The agent starts the panel with agentWake=true right after the wake key and wm dismiss-keyguard it sends
      *  when the computer is back (AdbReverse.LightPanel; standby on, named phone only). That mark is the only
      *  thing that lets this app touch the keyguard: no mark, no dismissal. */
     private fun standbyNoteAgentWake(i: Intent?) {
         if (i?.getBooleanExtra("agentWake", false) != true) return
+        allowShowOverLockScreen()
         standbyAgentWakeAt = SystemClock.elapsedRealtime()
         standbyDismissKeyguard()   // the display is usually lit already, so no screen-on edge will follow
     }
@@ -678,6 +724,7 @@ class MainActivity : Activity(), SensorEventListener {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        allowShowOverLockScreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         decideGraphics() // before the WebView is made: it is drawn in software from its first frame
         link = AgentLink(this) { standbyHandler.post { updateStandbyMode() } }
@@ -689,10 +736,41 @@ class MainActivity : Activity(), SensorEventListener {
             report = { silent -> logStall(silent) })
         // while the agent can't be reached, the stream asks every second at first (a restart, #2441), then less and less
         // often, up to every 30 s (#1035): each attempt costs a connection, and the panel's own poll still notices the computer coming back
-        stream = AgentStream(link, retryMaxMs = PANEL_STREAM_RETRY_MAX_MS, quickRetries = PANEL_STREAM_QUICK_RETRIES) { event, data ->
+        stream = AgentStream(link, retryMaxMs = PANEL_STREAM_RETRY_MAX_MS, quickRetries = PANEL_STREAM_QUICK_RETRIES,
+            shouldRotateWifi = { standbyUsbLink }) { event, data ->
             markHostAnswer()   // a beat on the live stream is proof of life too
+            if (event == "event") {
+                runCatching {
+                    val evObj = JSONObject(data)
+                    if (evObj.optString("kind") == "speaker") {
+                        val v = evObj.optJSONObject("data")
+                        val targetId = v?.optString("id") ?: ""
+                        if (targetId == "*" || targetId == speakerPlayer.deviceId) {
+                            speakerPlayer.setEnabled(v?.optBoolean("listen", false) == true)
+                        }
+                    }
+                }
+            }
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
             runOnUiThread { if (!destroyed) web.evaluateJavascript(js, null) }
+        }
+        speakerPlayer.restoreIfEnabled()
+
+        runCatching {
+            val cm = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val req = android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    if (!destroyed && link.route == AgentLink.Route.NONE) {
+                        Log.i("PhoneBox", "Wi-Fi available: reconnecting stream")
+                        stream.reconnectNow()
+                    }
+                }
+            }
+            wifiNetworkCallback = cb
+            cm?.registerNetworkCallback(req, cb)
         }
 
         web = createPanelWebView() ?: run { showWebViewFailure(); return }
@@ -762,7 +840,14 @@ class MainActivity : Activity(), SensorEventListener {
                 // A panel page only as the app's own page, never inside a frame: a widget's page (allow-same-origin)
                 // could otherwise open a copy of the panel in a frame of its own, which the asset loader answers
                 // without the network, and that copy would run in the panel's origin.
-                if (r != null && !request.isForMainFrame && r.mimeType in DOCUMENT_TYPES) return FORBIDDEN()
+                if (r != null && !request.isForMainFrame && r.mimeType in DOCUMENT_TYPES) {
+                    // Only the bundled Spotify subview can be framed, exclusively by our own origin.
+                    if (url.toString() != "$PANEL_ORIGIN/assets/www/spotify.html") return FORBIDDEN()
+                    r.responseHeaders = mapOf(
+                        "X-Frame-Options" to "SAMEORIGIN",
+                        "Content-Security-Policy" to "frame-ancestors 'self'; default-src 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+                    )
+                }
                 // The panel's own host never goes to the network: over plain http someone on the network could answer
                 // it, and such a page would run in the panel's origin (with the bridge key).
                 if (r == null && url.host == ASSET_HOST) return FORBIDDEN()
@@ -1086,11 +1171,58 @@ class MainActivity : Activity(), SensorEventListener {
         req.requestHeaders.keys.any { it.equals(PANEL_HEADER, ignoreCase = true) } ||
             (req.method == "GET" && req.url.path in READ_ONLY_IMAGES)
 
+    // Called only after fromPanel. No pairing headers or cookies from the WebView
+    // go to the metadata provider. The shared panel checks the track and CDN.
+    private fun canvasMetadata(id: String): WebResourceResponse {
+        val data = runCatching {
+            val conn = java.net.URI("https://spotify-canva.vercel.app/api/canvas?trackId=$id")
+                .toURL().openConnection() as java.net.HttpURLConnection
+            try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 3000
+                conn.readTimeout = 4000
+                require(conn.responseCode == 200)
+                conn.inputStream.use { input ->
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(4096)
+                    while (true) {
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        require(buffer.size() + n <= 131072)
+                        buffer.write(chunk, 0, n)
+                    }
+                    val rows = JSONObject(buffer.toString("UTF-8")).getJSONArray("canvasesList")
+                    val result = JSONObject().put("id", id)
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        if (row.optString("trackUri") == "spotify:track:$id") {
+                            result.put("url", row.optString("canvasUrl"))
+                            break
+                        }
+                    }
+                    result.toString()
+                }
+            } finally { conn.disconnect() }
+        }.getOrDefault("{}")
+        return WebResourceResponse("application/json", "utf-8", 200, "OK", NO_STORE, data.byteInputStream())
+    }
+
     private fun proxy(req: WebResourceRequest): WebResourceResponse {
         val path = req.url.encodedPath!!.removePrefix("/agent")
+        if (req.method == "GET" && path.startsWith("/api/lyrics-studio/device-canvas/")) {
+            val id = path.removePrefix("/api/lyrics-studio/device-canvas/")
+            return if (id.matches(Regex("[A-Za-z0-9]{22}"))) canvasMetadata(id) else FORBIDDEN()
+        }
         val query = req.url.encodedQuery?.let { "?$it" } ?: ""
         val wait = req.requestHeaders.entries.firstOrNull { it.key.equals(TIMEOUT_HEADER, ignoreCase = true) }?.value
-        val r = link.request(req.method, path + query, AgentLink.panelReadTimeout(wait, path + query))
+        // WebResourceRequest does not expose POST bodies. Only this bundled widget uses
+        // the encoded JSON header, and only the Spotify adapter can receive it.
+        val payload = if (req.method == "POST" && path.startsWith("/api/controls/spotify/panel/"))
+            req.requestHeaders.entries.firstOrNull { it.key.equals("X-Spotify-Body", true) }?.value else null
+        val r = if (payload != null) {
+            if (payload.length > 16384) return FORBIDDEN()
+            link.request("POST", path + query, android.net.Uri.decode(payload).toByteArray(), "application/json", 30000)
+        } else link.request(req.method, path + query, AgentLink.panelReadTimeout(wait, path + query))
         if (r.code < 400) markHostAnswer()
         val ct = r.contentType ?: "application/octet-stream"
         val mime = ct.substringBefore(';').trim()
@@ -1451,6 +1583,7 @@ class MainActivity : Activity(), SensorEventListener {
         } catch (_: Throwable) {}
     }
 
+    private var usbMic: UsbMic? = null
     // The manifest keeps the activity alive across uiMode changes, so the panel has to be told to ask again.
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -1461,6 +1594,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        if (Build.VERSION.SDK_INT == 29) usbMic = UsbMic(this, link).also { it.start() }
         startChecks()
         link.trackpadSocket.resume()
         ClipboardService.sync(applicationContext) // Phone bridge: starts, stops or reconnects it to match the switch
@@ -1485,6 +1619,7 @@ class MainActivity : Activity(), SensorEventListener {
         flushChatResults()
         notifySystemTheme(web) // the phone's light/dark setting may have changed meanwhile
         link.searchesAutomatically = true // the automatic Wi-Fi search runs from here only, while the panel is on screen
+        try { panelWifiLock?.acquire() } catch (_: Exception) {}
         stream.start()
         if (otherPcsWatchLazy.isInitialized()) otherPcsWatch.update()
         // the phone's own music for the Now playing widget: told about every change while the panel is on screen, and
@@ -1522,6 +1657,8 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
+        usbMic?.stop()
+        usbMic = null
         localWeather.pause()
         // The flash goes out with the pause, under the lock the bridge's setTorch checks `resumed` with, so a light
         // that raced the pause cannot outlast it; the panel's own off may not run once the WebView is paused.
@@ -1547,6 +1684,7 @@ class MainActivity : Activity(), SensorEventListener {
         sensors?.unregisterListener(this)
         sensorHandler.removeCallbacks(lightFlush)
         stream.stop()
+        try { if (panelWifiLock?.isHeld == true) panelWifiLock?.release() } catch (_: Exception) {}
         stopChecks()
         stopGraphicsWatch()
         // the trackpad's Wi-Fi socket and its reader thread are not kept for a hidden panel, and a late touch (a tap's
@@ -1584,12 +1722,21 @@ class MainActivity : Activity(), SensorEventListener {
         standbyHandler.removeCallbacks(headsetCheck)
         headsetChecks.shutdownNow()
         if (bluetoothMicLazy.isInitialized()) bluetoothMic.release()
+        if (speakerPlayerLazy.isInitialized()) speakerPlayer.stop()
         if (haVoiceTtsLazy.isInitialized()) haVoiceTts.destroy()
         if (phoneAppsLazy.isInitialized()) phoneApps.close()
         if (appUpdateLazy.isInitialized()) { AppUpdate.onState = null; appUpdateLazy.value.close() }
         sensors?.unregisterListener(this)
         sensorHandler.removeCallbacks(lightFlush)
         stream.stop()
+        try { if (panelWifiLock?.isHeld == true) panelWifiLock?.release() } catch (_: Exception) {}
+        wifiNetworkCallback?.let { cb ->
+            runCatching {
+                val cm = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+            wifiNetworkCallback = null
+        }
         endScreenPlayer()
         link.trackpadSocket.close()
         link.close()
@@ -1977,6 +2124,20 @@ class MainActivity : Activity(), SensorEventListener {
         /** Drops the pointer events still waiting, except the release of a button already pressed. */
         @JavascriptInterface
         fun trackpadDrop(key: String) { if (ok(key)) link.dropTrackpad() }
+
+        @JavascriptInterface
+        fun speakerSetEnabled(key: String, enable: Boolean) {
+            if (ok(key)) speakerPlayer.setEnabled(enable)
+        }
+
+        @JavascriptInterface
+        fun speakerIsRunning(key: String): Boolean = ok(key) && speakerPlayer.isRunning
+
+        @JavascriptInterface
+        fun speakerDeviceId(key: String): String = if (ok(key)) speakerPlayer.deviceId else ""
+
+        @JavascriptInterface
+        fun speakerDeviceName(key: String): String = if (ok(key)) speakerPlayer.deviceName else ""
 
         /**
          * The Camera widget's enlarged picture of the computer's screen, decoded by the app in that box (CSS px). The
@@ -2663,7 +2824,7 @@ class MainActivity : Activity(), SensorEventListener {
         const val PANEL_STREAM_QUICK_RETRIES = 8
         private const val FD_CENSUS_KEY = "fd-census"
         private const val GRAPHICS_RESTART_KEY = "graphics-loss-restart"
-        private val READ_ONLY_IMAGES = setOf("/agent/api/art", "/agent/api/controls/radio-logo", "/agent/api/apps/icon", "/agent/api/discord/img", "/agent/api/shortcuts/icon",
+        private val READ_ONLY_IMAGES = setOf("/agent/api/controls/spotify/panel/cover", "/agent/api/art", "/agent/api/controls/radio-logo", "/agent/api/apps/icon", "/agent/api/discord/img", "/agent/api/shortcuts/icon",
             "/agent/api/steam/cover", "/agent/api/wallpaper")
         private val PASSED_HEADERS = setOf("content-security-policy", "x-content-type-options")
         private val DOCUMENT_TYPES = setOf("text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml")

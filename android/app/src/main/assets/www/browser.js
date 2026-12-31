@@ -42,24 +42,30 @@ function pairingScreen(api, t) {
   const code = el('input', { id: 'bpCode', type: 'text', autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: 'false', maxlength: '16', inputmode: 'text', required: '' });
   const name = el('input', { id: 'bpName', type: 'text', autocomplete: 'off', maxlength: '40' });
   name.value = guessName();
+  code.placeholder = 'XXXX-XXXX';
+  code.value = window.__phoneBoxPair || '';
+  delete window.__phoneBoxPair;
   const button = el('button', { type: 'submit', text: t('bp.pair') });
   const form = el('form', {
     onsubmit: async (e) => {
       e.preventDefault();
+      const prevLabel = button.textContent;
       button.disabled = true;
+      button.textContent = 'Pairing…';
       status.textContent = '';
       try {
         const r = await fetch(api + '/pair/browser', {
           method: 'POST', cache: 'no-store', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', 'X-PhoneBox-Panel': '1' },
-          body: JSON.stringify({ code: code.value, name: name.value }),
+          body: JSON.stringify({ code: code.value.trim(), name: name.value.trim() }),
         });
         if (r.ok) { location.reload(); return; }
         status.textContent = t(r.status === 403 ? 'bp.wrong' : 'bp.failed');
       } catch (_) {
-        status.textContent = t('bp.failed');
+        status.textContent = t( 'bp.failed');
       }
       button.disabled = false;
+      button.textContent = prevLabel;
     },
   },
   el('label', { for: 'bpCode', text: t('bp.code') }), code,
@@ -67,17 +73,27 @@ function pairingScreen(api, t) {
   button, status);
   const screen = el('div', { id: 'browserPair', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'bpTitle' },
     el('div', { class: 'bp-card' },
+      el('img', {src:'phonebox-touch-v3.png',width:'76',height:'76',alt:'PhoneBox'}),
       el('h1', { id: 'bpTitle', text: t('bp.title') }),
       el('p', { text: t('bp.lead') }),
       form));
   document.body.append(screen);
-  code.focus();
+  if (code.value) button.focus(); else code.focus();
+}
+
+function isLocalHostname() {
+  return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
 }
 
 /** Asks the agent whether this browser has a session and whether it is view only (window.__pbViewOnly); gives the status. */
 export async function refreshAccess(api, headers) {
   const r = await fetch(api + '/browser/session', { cache: 'no-store', credentials: 'same-origin', headers });
-  if (r.ok) { const j = await r.json(); window.__pbViewOnly = !!(j && j.viewOnly === true); }
+  if (r.ok) {
+    const j = await r.json();
+    window.__pbViewOnly = !!(j && j.viewOnly === true);
+    window.__pbHostPc = !!(j && j.hostPc === true) || isLocalHostname();
+    document.body.classList.toggle('pb-host-pc', window.__pbHostPc);
+  }
   return r.status;
 }
 
@@ -86,6 +102,31 @@ export async function refreshAccess(api, headers) {
  * @param {{ api: string, headers: Record<string, string>, t: (key: string) => string }} env
  */
 export function startBrowserPanel({ api, headers, t }) {
+  window.__pbHostPc = isLocalHostname();
+  document.body.classList.toggle('pb-host-pc', window.__pbHostPc);
+  const build = document.querySelector('meta[name="phonebox-build"]')?.content;
+  let controls = false, checking = false, retry, updating = false;
+  async function updateOnOpen() {
+    if (checking || updating || document.hidden || !/^[a-f0-9]{32}$/.test(build)) return;
+    checking = true;
+    clearTimeout(retry);
+    const ctrl = new AbortController(), limit = setTimeout(()=>ctrl.abort(),5000);
+    try {
+      const res = await fetch('./version.json', {cache:'no-store',signal:ctrl.signal});
+      if (!res.ok) throw Error();
+      const current = (await res.json()).build;
+      if (/^[a-f0-9]{32}$/.test(current) && current !== build) {
+        updating = true;
+        // iOS standalone PWAs often serve cached modules on plain location.reload(); use a cache-busting URL
+        location.replace(location.pathname + '?u=' + current + location.hash);
+      }
+    } catch { retry = setTimeout(updateOnOpen, 10000); }
+    finally { checking = false; clearTimeout(limit); }
+  }
+  updateOnOpen();
+  setInterval(updateOnOpen, 30_000);
+  for (const event of ['pageshow','online','focus']) window.addEventListener(event,updateOnOpen);
+  document.addEventListener('visibilitychange',updateOnOpen);
   keepAwake();
   document.addEventListener('visibilitychange', keepAwake);
   // some browsers grant the lock only after a tap
@@ -95,11 +136,21 @@ export function startBrowserPanel({ api, headers, t }) {
   const check = () => {
     if (document.getElementById('browserPair') || document.hidden) return;
     refreshAccess(api, headers)
-      .then((status) => { if (status === 401 && !document.getElementById('browserPair')) pairingScreen(api, t); })
+      .then((status) => {
+        if (status === 401 && !document.getElementById('browserPair')) pairingScreen(api, t);
+        if (status >= 200 && status < 300 && !controls && !window.__pbViewOnly) {
+          controls = true;
+          const qs = /^[a-f0-9]{32}$/.test(build || '') ? ('?v=' + build) : '';
+          import('./mobile-power.js' + qs).then((m) => m.installPowerMenu(api, headers)).catch(() => { controls = false; });
+        }
+      })
       .catch(() => { /* not reachable: the panel says "PC not connected" itself */ });
   };
   check();
   setInterval(check, 60_000);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('online',check);
+  window.addEventListener('pageshow',e=>{if(e.persisted)check()});
 }
 
 /** True when a web-page widget's address is on this page's own origin: in a browser it would share the panel's session. */

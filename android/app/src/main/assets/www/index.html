@@ -4,15 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>PhoneBox</title>
+<meta name="phonebox-build" content="__PHONEBOX_BUILD__">
 <!-- the browser panel (#41): Add to Home Screen opens the panel full screen, like an app -->
-<link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#06080b">
+<link rel="manifest" href="manifest.webmanifest?v=3">
+<meta name="theme-color" content="#000000">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="PhoneBox">
-<link rel="apple-touch-icon" href="icon-180.png">
-<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="phonebox-touch-v3.png">
+<link rel="apple-touch-icon-precomposed" href="phonebox-touch-v3.png">
+<link rel="icon" type="image/png" sizes="512x512" href="phonebox-touch-v512.png">
+<link rel="icon" type="image/png" sizes="192x192" href="phonebox-touch-v192.png">
+<style>html,body{background:#000000;color:#f4f4f5;margin:0;padding:0}</style>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="widgets/numpad/widget.css">
 <link rel="stylesheet" href="controls.css">
@@ -25,6 +29,35 @@
 <link rel="stylesheet" href="safe-gfx.css">
 </head>
 <body>
+<script>
+if (location.protocol==='https:' && location.pathname.startsWith('/panel/')) {
+  if (/^#pair=[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$/.test(location.hash)) {
+    window.__phoneBoxPair = location.hash.slice(6);
+    history.replaceState(null,'',location.pathname+location.search);
+  } else if (location.search.startsWith('?u=')) {
+    history.replaceState(null,'',location.pathname+location.hash);
+  }
+}
+</script>
+<script>
+if (location.protocol==='https:' && location.pathname.startsWith('/panel/') && window.top===window) {
+  const build=document.querySelector('meta[name="phonebox-build"]')?.content||'';
+  const qs=/^[a-f0-9]{32}$/.test(build)?('?v='+build):'';
+  const css=document.createElement('link');
+  css.rel='stylesheet';css.href='mobile-panel.css'+qs;document.head.append(css);
+  const splash=document.createElement('div');
+  splash.id='pbLaunch';splash.setAttribute('role','status');
+  splash.style.cssText='position:fixed;inset:0;z-index:2147483645;background:#000000;color:#f4f4f5;display:grid;place-content:center;justify-items:center;gap:14px;font:650 22px Manrope,system-ui;letter-spacing:-.5px;transition:opacity .18s';
+  splash.innerHTML='<img src="icon-180.png'+qs+'" width="84" height="84" style="border-radius:20px" alt=""><span>PhoneBox</span><i></i>';
+  document.body.append(splash);
+  const start=Date.now();
+  const hide=()=>{clearInterval(poll);splash.style.opacity='0';setTimeout(()=>splash.remove(),190);};
+  const poll=setInterval(()=>{
+    const age=Date.now()-start;
+    if(age>3500 || (age>80 && (document.querySelector('.w-clock,.page .w,#browserPair') || window.__pbUp))) hide();
+  },50);
+}
+</script>
 <!-- Pages and widgets are built by main.js and widgets/*.js from the layout designed in the agent's settings page. -->
 <div id="pager"></div>
 
@@ -178,9 +211,22 @@
       // (a media session that ended while its cover loaded answers 404), and it would stay here for good (#200)
       var tag = String(t.tagName || '').toUpperCase();
       if (/\/locale-[\w-]+\.js/.test(t.src || '')) window.__pbTextsFailed = true; // incomplete: not kept for the next start
-      if (tag === 'SCRIPT' || tag === 'LINK') window.__pbFail('LOAD FAIL ' + (t.src || t.href));
+      if (tag === 'SCRIPT' || tag === 'LINK') {
+        window.__pbFail('LOAD FAIL ' + (t.src || t.href));
+        // If the PC agent restarted mid-load in the PWA, retry automatically instead of staying broken.
+        if (location.pathname.indexOf('/panel/') === 0 && !window.__pbRetryScheduled) {
+          var tries = 0;
+          try { tries = Number(sessionStorage.getItem('pb-load-retry') || '0'); } catch (_) {}
+          if (tries < 3) {
+            window.__pbRetryScheduled = true;
+            try { sessionStorage.setItem('pb-load-retry', String(tries + 1)); } catch (_) {}
+            setTimeout(function () { if (!window.__pbUp) location.reload(); }, 2500);
+          }
+        }
+      }
       return;
     }
+    if (e && e.message && /^ResizeObserver loop\b/.test(e.message)) return;
     if (e && e.message) window.__pbFail('ERR ' + e.message + (e.filename ? '  ' + String(e.filename).split('/').pop() + ':' + e.lineno : ''));
   }, true);
   // a tap puts the box away (it comes back with the next new problem)
@@ -197,7 +243,10 @@
   // message is stale, so take it back instead of leaving a working panel reporting a failure for the rest of the session.
   var bootStart = Date.now(), bootLast = bootStart, bootSeen = 0, triedRecovery = false;
   function bootCheck() {
-    if (window.__pbUp || window.__pbTooOld) return;
+    if (window.__pbUp || window.__pbTooOld) {
+      try { sessionStorage.removeItem('pb-load-retry'); } catch (_) {}
+      return;
+    }
     var now = Date.now();
     if (!document.hidden) bootSeen += now - bootLast; // time with the page hidden does not count against the cap
     bootLast = now;
@@ -502,8 +551,13 @@
     return prefs;
   }
   var prefs = preferences();
-  // changes with every install of the app, and with what the language is chosen from; '' outside the phone app
-  function textsKey(list) { return window.__phoneboxStamp ? window.__phoneboxStamp + '|' + list.join() : ''; }
+  // changes with every install of the app (or PWA build), and with what the language is chosen from
+  var pwaBuildEl = document.querySelector('meta[name="phonebox-build"]');
+  var pwaBuild = pwaBuildEl && /^[a-f0-9]{32}$/.test(pwaBuildEl.content) ? pwaBuildEl.content : '';
+  function textsKey(list) {
+    var stamp = window.__phoneboxStamp || (pwaBuild ? 'pwa:' + pwaBuild : '');
+    return stamp ? stamp + '|' + list.join() : '';
+  }
   var key = textsKey(prefs), kept = null;
   window.__pbTextsKey = function () { return textsKey(preferences()); };
   try {
@@ -524,7 +578,8 @@
   window.__pbLocalesReady = false; // the kicker below i18n.js sets it once every pack the boot did not need has merged
   if (kept) { window.PhoneBoxLocaleData = kept; return; }
   if (pack) TEXTS.splice(1, 0, pack); // after locale-existing.js, which would replace it
-  document.write(TEXTS.map(function (src) { return '<script defer src="' + src + '"><\/script>'; }).join(''));
+  var qs = pwaBuild ? ('?v=' + pwaBuild) : '';
+  document.write(TEXTS.map(function (src) { return '<script defer src="' + src + qs + '"><\/script>'; }).join(''));
 })();
 </script>
 <script defer src="i18n.js"></script>
@@ -563,29 +618,40 @@ document.addEventListener('DOMContentLoaded', function () {
       }
     }
   };
-  var pending = 0;
-  for (var code in PACKS) {
-    if (code === active) continue;
-    pending++;
-    var s = document.createElement('script');
-    s.src = PACKS[code];
-    s.onload = s.onerror = function () {
-      merge();
-      if (--pending === 0) {
-        // the packs changed the dictionaries: rebuild what i18n derives from them (WorkBuddy's labels come from
-        // OpenCode's), re-apply the static texts, and only then let the boot watchdog and the tests see the merge
-        if (I.deriveStrings) I.deriveStrings();
-        I.applyDom();
-        window.__pbLocalesReady = true;
-      }
-    };
-    document.head.appendChild(s);
+  var loadOtherPacks = function () {
+    var pending = 0;
+    for (var code in PACKS) {
+      if (code === active) continue;
+      pending++;
+      var s = document.createElement('script');
+      s.src = PACKS[code];
+      s.onload = s.onerror = function () {
+        merge();
+        if (--pending === 0) {
+          // the packs changed the dictionaries: rebuild what i18n derives from them (WorkBuddy's labels come from
+          // OpenCode's), re-apply the static texts, and only then let the boot watchdog and the tests see the merge
+          if (I.deriveStrings) I.deriveStrings();
+          I.applyDom();
+          window.__pbLocalesReady = true;
+        }
+      };
+      document.head.appendChild(s);
+    }
+    if (!pending) window.__pbLocalesReady = true;
+    // by then the packs are in and the settings have said which language it is; if not, a little later
+    setTimeout(function drop() {
+      if (window.__pbLocalesReady) I.keepActiveOnly(); else setTimeout(drop, 60000);
+    }, 5 * 60000);
+  };
+  var isPwa = location.pathname.indexOf('/panel/') === 0;
+  if (isPwa) {
+    // Keep PWA startup fast over local Wi-Fi: don't download 11 unused foreign language packs (~4 MB)
+    if (I.keepActiveOnly) I.keepActiveOnly();
+    window.__pbLocalesReady = true;
+  } else {
+    loadOtherPacks();
   }
-  if (!pending) window.__pbLocalesReady = true;
-  // by then the packs are in and the settings have said which language it is; if not, a little later
-  setTimeout(function drop() {
-    if (window.__pbLocalesReady) I.keepActiveOnly(); else setTimeout(drop, 60000);
-  }, 5 * 60000);
+  delete window.__pbLocalePacks;
 }, { once: true });
 </script>
 <script defer src="icons.js"></script>

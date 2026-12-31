@@ -239,7 +239,7 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
      * One switch for the app, read on every use so every AgentLink instance sees a change.
      */
     var autoSearch: Boolean
-        get() = prefs.getBoolean(AUTO_SEARCH, false)
+        get() = prefs.getBoolean(AUTO_SEARCH, true)
         set(on) { prefs.edit().putBoolean(AUTO_SEARCH, on).apply() }
 
     /**
@@ -630,6 +630,21 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         }
     }
 
+    /** Probes whether the USB adb-reverse tunnel is currently reachable and accepting connections. */
+    internal fun isUsbReady(): Boolean {
+        val pin = UsbKey.pin(context) ?: return false
+        return when (UsbProbe.check(usbFactoryFor(pin), "127.0.0.1", USB_PORT)) {
+            UsbProbe.Result.REACHABLE -> { usbHealth.ok(); true }
+            UsbProbe.Result.STALLED -> { usbHealth.down(); false }
+            UsbProbe.Result.REFUSED -> false
+        }
+    }
+
+    /** Marks the USB tunnel down right after unplugging so the next request fails over to Wi-Fi immediately. */
+    internal fun markUsbDisconnected() {
+        usbHealth.down()
+    }
+
     private fun usbFactoryFor(pin: String): SSLSocketFactory =
         usbFactory?.takeIf { it.first == pin }?.second ?: pinnedFactory(pin).also { usbFactory = pin to it }
 
@@ -645,6 +660,12 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
             // exchange(), which sets it for every other request
             setRequestProperty("X-PhoneBox-Device", deviceId)
         }
+    }
+
+    internal fun micFrame(pc: Pc, pcm: ByteArray): Boolean {
+        if (route != Route.WIFI || activePc()?.id != pc.id) return false
+        val result = wifi("POST", "/api/phone/mic", 900, pcm, "application/octet-stream", pc) ?: return false
+        return result.body.use { result.code == 200 }
     }
 
     private fun wifi(method: String, pathAndQuery: String, readTimeout: Int = 4000): Reply? =
@@ -1135,7 +1156,7 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
 
         internal fun postReadTimeout(path: String, readTimeout: Int, controlPost: Boolean): Int {
             val voice = path.substringBefore('?') == "/api/conversation/process"
-            return if (voice) readTimeout else if (controlPost) 30000 else readTimeout
+            return if (voice || path == "/api/phone/mic") readTimeout else if (controlPost) 30000 else readTimeout
         }
 
         /**

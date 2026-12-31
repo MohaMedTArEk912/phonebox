@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.DataProtection;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.WebUtilities;
 using PhoneBox.Agent;
 
 // absolute from here on: a bare file name ("--config profile.json") has no folder, and the files kept next to the
@@ -44,12 +46,16 @@ try { firstInstance = single.WaitOne(waitMs); }
 catch (AbandonedMutexException) { firstInstance = true; }
 if (!firstInstance)
 {
-    // the installed agent listens on the port it started on: a port saved since then waits for its restart (#682)
-    var running = endpoint.FromArgument ? endpoint
-        : endpoint with { Port = HookPorts.ReadPort(Path.Combine(configDir, HookPorts.RunningPortFile)) ?? endpoint.Port };
-    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(running.SettingsUrl) { UseShellExecute = true }); } catch { }
+    if (!args.Contains("--background"))
+    {
+        // the installed agent listens on the port it started on: a port saved since then waits for its restart (#682)
+        var running = endpoint.FromArgument ? endpoint
+            : endpoint with { Port = HookPorts.ReadPort(Path.Combine(configDir, HookPorts.RunningPortFile)) ?? endpoint.Port };
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(running.SettingsUrl) { UseShellExecute = true }); } catch { }
+    }
     return;
 }
+try { File.Delete(AppPaths.TrayQuitPath); } catch { }
 
 // #1030: started without a terminal (launchd, systemd, PhoneBox.app), the agent leads a process group no terminal
 // owns. A tree kill can leave a stopped child in it, and the kernel then sends SIGHUP to the whole group.
@@ -126,6 +132,8 @@ builder.Services.AddSingleton(_ => new OutputIcons(Path.Combine(configDir, "icon
 builder.Services.AddSingleton(_ => new SoundUploads(Path.Combine(configDir, "sounds")));
 builder.Services.AddSingleton(_ => new VoiceClips());
 builder.Services.AddSingleton(_ => new WallpaperStore(configDir));
+builder.Services.AddSingleton(_ => new VerticalWallpaperStore(configDir));
+builder.Services.AddHostedService<VerticalWallpaperSyncService>();
 builder.Services.AddSingleton(_ => new FontStore(configDir));
 // installed plugins (#40, stage 1): <config dir>/plugins, approvals in config.json; a bad folder never stops the agent
 builder.Services.AddSingleton(sp => new PluginStore(configDir, sp.GetRequiredService<ConfigStore>(), sp.GetRequiredService<ILogger<PluginStore>>()));
@@ -188,6 +196,12 @@ if (OperatingSystem.IsLinux())
     builder.Services.AddHostedService(sp => sp.GetRequiredService<ComputerNotifications>());
 }
 #endif
+builder.Services.AddResponseCompression(o =>
+{
+    o.EnableForHttps = true;
+    o.MimeTypes = Microsoft.AspNetCore.ResponseCompression.ResponseCompressionDefaults.MimeTypes
+        .Concat(["application/javascript", "text/javascript", "application/json", "image/svg+xml"]);
+});
 builder.Services.AddSingleton<CommandRunner>();
 builder.Services.AddSingleton<ApprovalStore>();
 builder.Services.AddSingleton<CopilotApprovals>();
@@ -196,6 +210,7 @@ builder.Services.AddSingleton<AppConsole>();
 builder.Services.AddSingleton<Numpad>();
 builder.Services.AddSingleton<Dictation>();
 builder.Services.AddSingleton<SpectrumAnalyzer>();
+builder.Services.AddSingleton<PhoneSpeaker>();
 AddMonitor<SystemMonitor>(builder.Services);
 AddMonitor<RtssMonitor>(builder.Services);
 AddMonitor<MediaMonitor>(builder.Services);
@@ -251,7 +266,12 @@ builder.Services.AddSingleton(sp => new GameCovers(sp.GetRequiredService<ILogger
     wanted: () => GameCovers.WantedBy(sp.GetRequiredService<ConfigStore>().Get())));
 builder.Services.AddSingleton<OtherGames>();
 builder.Services.AddSingleton(sp => new LyricsService(sp.GetRequiredService<ConfigStore>(), sp.GetRequiredService<ILogger<LyricsService>>()));
+builder.Services.AddSingleton<VideoProgressStore>();
+builder.Services.AddSingleton<VideoSourceResolver>();
+builder.Services.AddSingleton<VideoLauncher>();
+builder.Services.AddSingleton<VideoMetadataService>();
 AddMonitor<BatteryMonitor>(builder.Services);
+AddMonitor<SpotifyRemoteMonitor>(builder.Services);
 AddMonitor<RuleEngine>(builder.Services);
 AddMonitor<RuleScreenOff>(builder.Services);
 AddMonitor<ChargeGuard>(builder.Services);
@@ -263,6 +283,7 @@ builder.Services.AddSingleton(sp => new HostFailure(() => sp.GetServices<IHosted
 builder.Services.AddHostedService(sp => sp.GetRequiredService<HostFailure>());
 
 var app = builder.Build();
+app.UseResponseCompression();
 StateParts.Log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("PhoneBox.Agent.StateParts");
 DdcGuard.Log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("PhoneBox.Agent.DdcGuard");
 
@@ -272,9 +293,13 @@ if (UsbTrust.Migrate(configStore, configExisted, configRanBefore, usb.KnownSeria
         app.Services.GetRequiredService<ILogger<UsbTrust>>()))
     app.Services.GetRequiredService<UsbTrust>().StartGrace();
 
-// Now playing shows a Kodi (#1278) and a Sonos speaker (#2555) on the local network too
-var (kodiPlayer, sonosPlayer) = (app.Services.GetRequiredService<KodiMonitor>(), app.Services.GetRequiredService<SonosMonitor>());
-app.Services.GetRequiredService<ControlDeck>().OtherPlayer = () => ControlDeck.FirstPlaying(kodiPlayer.Peek(), sonosPlayer.Peek());
+// Now playing shows active Spotify Connect (iPhone/PWA), Kodi (#1278), and Sonos (#2555) too
+var (spotifyRemote, kodiPlayer, sonosPlayer) = (
+    app.Services.GetRequiredService<SpotifyRemoteMonitor>(),
+    app.Services.GetRequiredService<KodiMonitor>(),
+    app.Services.GetRequiredService<SonosMonitor>());
+app.Services.GetRequiredService<ControlDeck>().OtherPlayer = () =>
+    ControlDeck.FirstPlaying(spotifyRemote.Peek(), kodiPlayer.Peek(), sonosPlayer.Peek());
 // Spectrum bars in Now playing mode follow the shown player's own sound (ControlDeck maps it to its processes or, on Linux, its streams)
 {
     var spectrumDeck = app.Services.GetRequiredService<ControlDeck>();
@@ -430,6 +455,8 @@ app.MapPost("/api/controls/radio-directory/check", async (HttpRequest req, Cance
 app.Use((ctx, next) =>
 {
     var browserPort = activeLanPort is { } wifi && ctx.Connection.LocalPort == wifi && configStore.Get().Lan.BrowserPanel;
+    if (browserPort && ctx.Request.Path.Value is "/apple-touch-icon.png" or "/apple-touch-icon-precomposed.png" or "/favicon.ico")
+        ctx.Request.Path = "/panel/phonebox-touch-v3.png";
     if ((ctx.Connection.LocalPort == Port || browserPort) && ctx.Request.Path.StartsWithSegments("/agent/api", out var rest))
         ctx.Request.Path = "/api" + rest;
     return next(ctx);
@@ -440,7 +467,7 @@ app.Use((ctx, next) =>
 var timings = new RequestTimings();
 app.Use(async (ctx, next) =>
 {
-    if (!ctx.Request.Path.StartsWithSegments("/api") || ctx.Request.Path.StartsWithSegments("/api/stream") || ctx.Request.Path == "/api/bridge/stream") { await next(ctx); return; }
+    if (!ctx.Request.Path.StartsWithSegments("/api") || ctx.Request.Path.StartsWithSegments("/api/stream") || ctx.Request.Path == "/api/bridge/stream" || ctx.Request.Path == "/api/browser/screen-ws" || ctx.Request.Path == "/api/browser/trackpad") { await next(ctx); return; }
     var started = System.Diagnostics.Stopwatch.GetTimestamp();
     try { await next(ctx); }
     finally
@@ -558,11 +585,21 @@ app.MapPost("/api/pair/claim", (HttpRequest req, ConfigStore cfg, PairingCodes c
 // ---------------------------------------------------------------- browser panel (#41, see BrowserPanel.cs)
 // Settings › Wi-Fi & Tailscale › Add a browser: a short one-time code and the addresses to open (local only: not on any
 // phone list). The browser trades the code for its own key in a cookie at POST /api/pair/browser on the Wi-Fi port.
-app.MapPost("/api/browsers/start", (ConfigStore cfg, bool? viewOnly) =>
+app.MapGet("/pair", (HttpRequest req, HttpResponse res) =>
+{
+    if (req.HttpContext.Connection.LocalPort != Port) return Results.NotFound();
+    res.Headers.CacheControl = "no-store";
+    res.Headers["X-Frame-Options"] = "DENY";
+    res.Headers["Referrer-Policy"] = "no-referrer";
+    using var reader = new StreamReader(AppPaths.Resource("pair-device.html")!);
+    return Results.Content(reader.ReadToEnd(), "text/html; charset=utf-8");
+});
+app.MapPost("/api/browsers/start", (ConfigStore cfg, HttpRequest req, HttpResponse res, bool? viewOnly) =>
 {
     var lan = cfg.Get().Lan;
     if (!lan.Enabled || lanCert is null || !lan.BrowserPanel)
         return Results.Json(new { enabled = false, wifi = lan.Enabled && lanCert is not null, panel = lan.BrowserPanel });
+    res.Headers.CacheControl = "no-store";
     var (code, expiresAt, attempt) = browserCodes.Start(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), viewOnly == true);
     var urls = BrowserPanel.Urls(BrowserPanel.NormalizeHosts(lan.BrowserHosts).Concat(Lan.Addresses(lan.ExtraHosts)).Distinct(), lanCfg.Port);
     return Results.Json(new
@@ -573,7 +610,7 @@ app.MapPost("/api/browsers/start", (ConfigStore cfg, bool? viewOnly) =>
         attempt,
         claims = browserCodes.Claims,
         urls,
-        qr = urls.Count > 0 ? PairingCodes.Svg(urls[0]) : null,
+        qr = urls.Count > 0 ? PairingCodes.Svg(urls[0] + (req.Query["scan"] == "true" ? "#pair=" + BrowserPanel.DisplayCode(code) : "")) : null,
         check = PairingCodes.Check(Lan.Fingerprint(lanCert)),
     });
 });
@@ -600,7 +637,387 @@ app.MapPost(BrowserPanel.ClaimPath, (HttpRequest req, HttpResponse res, ConfigSt
 // The panel asks this first: 401 (from the gate) shows its pairing screen. On the local port (the live preview) it is
 // simply there.
 app.MapGet(BrowserPanel.SessionPath, (HttpRequest req) =>
-    Results.Json(BrowserPanel.SessionAnswer(browserSessions, req.Cookies[BrowserPanel.CookieName], DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
+{
+    var rIp = req.HttpContext.Connection.RemoteIpAddress;
+    var lIp = req.HttpContext.Connection.LocalIpAddress;
+    if (rIp is { IsIPv4MappedToIPv6: true }) rIp = rIp.MapToIPv4();
+    if (lIp is { IsIPv4MappedToIPv6: true }) lIp = lIp.MapToIPv4();
+    var isHostPc = rIp is not null && (
+        IPAddress.IsLoopback(rIp)
+        || (lIp is not null && rIp.Equals(lIp))
+        || Lan.Addresses(configStore.Get().Lan.ExtraHosts).Contains(rIp.ToString(), StringComparer.OrdinalIgnoreCase));
+    return Results.Json(BrowserPanel.SessionAnswer(browserSessions, req.Cookies[BrowserPanel.CookieName], DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), isHostPc));
+});
+var mobilePower = new MobilePower();
+var mobileTarget = Path.Combine(configDir, "mobile-power-device.txt");
+app.MapPost(MobilePower.PathName, async (HttpRequest req) =>
+{
+    if (!req.IsHttps || req.HttpContext.Connection.LocalPort != activeLanPort || !File.Exists(mobileTarget))
+        return Results.NotFound();
+    var auth = BrowserPanel.Decide(configStore.Get().Lan, browserSessions, BrowserOwnHosts(),
+        BrowserPanel.Request.From(req), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    if (auth.Verdict != BrowserPanel.Verdict.Session || auth.Id is null) return Results.StatusCode(403);
+    var serial = (await File.ReadAllTextAsync(mobileTarget)).Trim();
+    if (serial.Length == 0 || !serial.All(char.IsAsciiLetterOrDigit)) return Results.NotFound();
+    return await mobilePower.Handle(req, auth.Id, serial, adbReverse);
+});
+
+// Paired browser desktop mouse / trackpad (WebSocket + POST fallback)
+app.Map("/api/browser/trackpad", async (HttpContext ctx, IHostApplicationLifetime life) =>
+{
+    var isLan = ctx.Connection.LocalPort == activeLanPort;
+    if (isLan)
+    {
+        if (!ctx.Request.IsHttps) { ctx.Response.StatusCode = StatusCodes.Status404NotFound; return; }
+        if (!ctx.Items.ContainsKey("pb.lanDirect"))
+        {
+            var auth = BrowserPanel.Decide(configStore.Get().Lan, browserSessions, BrowserOwnHosts(),
+                BrowserPanel.Request.From(ctx.Request), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (auth.Verdict != BrowserPanel.Verdict.Session) { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
+        }
+    }
+    if (ctx.WebSockets.IsWebSocketRequest)
+    {
+        using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+        var buffer = new byte[4096];
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, life.ApplicationStopping);
+        try
+        {
+            while (ws.State == System.Net.WebSockets.WebSocketState.Open && !linked.IsCancellationRequested)
+            {
+                var res = await ws.ReceiveAsync(buffer, linked.Token);
+                if (res.MessageType == System.Net.WebSockets.WebSocketMessageType.Close)
+                {
+                    if (ws.State == System.Net.WebSockets.WebSocketState.CloseReceived)
+                        await ws.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "Closing", linked.Token);
+                    break;
+                }
+                if (res.MessageType == System.Net.WebSockets.WebSocketMessageType.Text && res.Count > 0)
+                {
+                    try
+                    {
+                        var msg = JsonSerializer.Deserialize<TrackpadPayload>(buffer.AsSpan(0, res.Count),
+                            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        if (msg is not null) ExecuteSmoothTrackpad(msg);
+                    }
+                    catch (JsonException) { }
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (System.Net.WebSockets.WebSocketException) { }
+        finally
+        {
+            try { KeySender.MouseUp(); } catch { }
+        }
+        return;
+    }
+    if (!HttpMethods.IsPost(ctx.Request.Method) || ctx.Request.Headers["X-PhoneBox-Panel"] != "1")
+    {
+        ctx.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+        return;
+    }
+    try
+    {
+        var msg = await ctx.Request.ReadFromJsonAsync<TrackpadPayload>(ctx.RequestAborted);
+        if (msg is not null) ExecuteSmoothTrackpad(msg);
+        ctx.Response.StatusCode = StatusCodes.Status200OK;
+    }
+    catch (JsonException)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+    }
+});
+
+// Live compact PC screen snapshot for the paired browser's Desktop Mouse view
+app.MapGet("/api/browser/screen", (int? w, int? q, HttpRequest req, HttpResponse res) =>
+{
+    if (req.HttpContext.Connection.LocalPort == activeLanPort)
+    {
+        if (!req.IsHttps) return Results.NotFound();
+        var auth = BrowserPanel.Decide(configStore.Get().Lan, browserSessions, BrowserOwnHosts(),
+            BrowserPanel.Request.From(req), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (auth.Verdict != BrowserPanel.Verdict.Session) return Results.StatusCode(401);
+    }
+    var jpeg = BrowserScreen.CaptureJpeg(w ?? 640, q ?? 55);
+    if (jpeg is null) return Results.StatusCode(501);
+    res.Headers.CacheControl = "no-store";
+    res.Headers["X-Content-Type-Options"] = "nosniff";
+    return Results.Bytes(jpeg, "image/jpeg");
+});
+
+// Direct local-LAN discovery + short-lived WebSocket token for fast screen & trackpad streaming
+app.MapGet("/api/browser/lan-direct", (HttpRequest req) =>
+{
+    if (req.HttpContext.Connection.LocalPort == activeLanPort)
+    {
+        if (!req.IsHttps) return Results.NotFound();
+        var auth = BrowserPanel.Decide(configStore.Get().Lan, browserSessions, BrowserOwnHosts(),
+            BrowserPanel.Request.From(req), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (auth.Verdict != BrowserPanel.Verdict.Session) return Results.StatusCode(401);
+    }
+    return Results.Json(new
+    {
+        port = activeLanPort,
+        hosts = Lan.Addresses(configStore.Get().Lan.ExtraHosts),
+        token = BrowserScreen.IssueLanToken(),
+    });
+});
+
+// Low-latency credit-paced binary JPEG WebSocket stream for the paired browser's Desktop Mouse view
+app.Map("/api/browser/screen-ws", async (HttpContext ctx, IHostApplicationLifetime life) =>
+{
+    if (ctx.Connection.LocalPort == activeLanPort)
+    {
+        if (!ctx.Request.IsHttps) { ctx.Response.StatusCode = StatusCodes.Status404NotFound; return; }
+        if (!ctx.Items.ContainsKey("pb.lanDirect"))
+        {
+            var auth = BrowserPanel.Decide(configStore.Get().Lan, browserSessions, BrowserOwnHosts(),
+                BrowserPanel.Request.From(ctx.Request), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (auth.Verdict != BrowserPanel.Verdict.Session) { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
+        }
+    }
+    if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = StatusCodes.Status400BadRequest; return; }
+
+    using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, life.ApplicationStopping);
+    var ct = linked.Token;
+
+    int targetW = 960, targetQ = 54, targetFps = 24, credits = 2;
+    bool forceNext = true;
+    var signal = new SemaphoreSlim(1, 1);
+
+    var recvTask = Task.Run(async () =>
+    {
+        var buf = new byte[1024];
+        try
+        {
+            while (ws.State == System.Net.WebSockets.WebSocketState.Open && !ct.IsCancellationRequested)
+            {
+                var res = await ws.ReceiveAsync(buf, ct);
+                if (res.MessageType == System.Net.WebSockets.WebSocketMessageType.Close)
+                {
+                    if (ws.State == System.Net.WebSockets.WebSocketState.CloseReceived)
+                        await ws.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "Closing", ct);
+                    linked.Cancel();
+                    break;
+                }
+                if (res.MessageType != System.Net.WebSockets.WebSocketMessageType.Text || res.Count <= 0) continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(buf.AsMemory(0, res.Count));
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    var changed = false;
+                    if (root.TryGetProperty("w", out var wEl) && wEl.ValueKind == JsonValueKind.Number && wEl.TryGetInt32(out var nw))
+                    {
+                        var clamped = Math.Clamp(nw, 320, 1920);
+                        if (clamped != targetW) { Volatile.Write(ref targetW, clamped); changed = true; }
+                    }
+                    if (root.TryGetProperty("q", out var qEl) && qEl.ValueKind == JsonValueKind.Number && qEl.TryGetInt32(out var nq))
+                    {
+                        var clamped = Math.Clamp(nq, 30, 80);
+                        if (clamped != targetQ) { Volatile.Write(ref targetQ, clamped); changed = true; }
+                    }
+                    if (root.TryGetProperty("fps", out var fEl) && fEl.ValueKind == JsonValueKind.Number && fEl.TryGetInt32(out var nf))
+                    {
+                        Volatile.Write(ref targetFps, Math.Clamp(nf, 5, 30));
+                    }
+                    if (changed) Volatile.Write(ref forceNext, true);
+                    if (changed || (root.TryGetProperty("next", out var nEl) && nEl.ValueKind == JsonValueKind.True))
+                    {
+                        int cur;
+                        do { cur = Volatile.Read(ref credits); }
+                        while (cur < 2 && Interlocked.CompareExchange(ref credits, cur + 1, cur) != cur);
+                        if (signal.CurrentCount == 0) signal.Release();
+                    }
+                }
+                catch (JsonException) { }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (System.Net.WebSockets.WebSocketException) { }
+        finally
+        {
+            linked.Cancel();
+            try { if (signal.CurrentCount == 0) signal.Release(); } catch { }
+        }
+    }, CancellationToken.None);
+
+    ulong lastHash = 0;
+    long lastSentAt = 0;
+    try
+    {
+        while (ws.State == System.Net.WebSockets.WebSocketState.Open && !ct.IsCancellationRequested)
+        {
+            if (Volatile.Read(ref credits) <= 0)
+            {
+                await signal.WaitAsync(250, ct);
+                continue;
+            }
+            var fps = Volatile.Read(ref targetFps);
+            var minInterval = Math.Max(33, 1000 / Math.Max(5, fps));
+            var sinceLast = Environment.TickCount64 - lastSentAt;
+            if (sinceLast < minInterval)
+            {
+                await Task.Delay((int)(minInterval - sinceLast), ct);
+                continue;
+            }
+
+            var w = Volatile.Read(ref targetW);
+            var q = Volatile.Read(ref targetQ);
+            var force = Interlocked.Exchange(ref forceNext, false) || (Environment.TickCount64 - lastSentAt >= 2000);
+            var hash = lastHash;
+            var capture = await Task.Run(() =>
+            {
+                var hLocal = hash;
+                var bytes = BrowserScreen.CaptureJpegIfChanged(w, q, ref hLocal, force);
+                return (Bytes: bytes, Hash: hLocal);
+            }, ct);
+            lastHash = capture.Hash;
+            if (capture.Bytes is null)
+            {
+                await Task.Delay(20, ct);
+                continue;
+            }
+
+            await ws.SendAsync(capture.Bytes, System.Net.WebSockets.WebSocketMessageType.Binary, true, ct);
+            Interlocked.Decrement(ref credits);
+            lastSentAt = Environment.TickCount64;
+        }
+    }
+    catch (OperationCanceledException) { }
+    catch (System.Net.WebSockets.WebSocketException) { }
+    finally
+    {
+        linked.Cancel();
+        try { await recvTask; } catch { }
+        signal.Dispose();
+    }
+});
+
+// Switch screens on the connected Android PhoneBox app from the paired PWA without moving the PWA itself
+app.MapPost("/api/browser/android-page", (HttpRequest req, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    if (req.HttpContext.Connection.LocalPort == activeLanPort)
+    {
+        if (!req.IsHttps) return Results.NotFound();
+        var auth = BrowserPanel.Decide(configStore.Get().Lan, browserSessions, BrowserOwnHosts(),
+            BrowserPanel.Request.From(req), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (auth.Verdict != BrowserPanel.Verdict.Session) return Results.StatusCode(401);
+    }
+    var step = req.Query["step"].ToString();
+    var lockMode = req.Query["lock"].ToString();
+    if (lockMode is not ("on" or "off" or "toggle")) lockMode = "";
+    if (step is "next" or "prev")
+        return Results.Json(push.Emit("goto", JsonSerializer.SerializeToElement(new { step, @lock = lockMode, androidOnly = true })));
+    var page = req.Query["page"].ToString().Trim();
+    if (!string.IsNullOrEmpty(page))
+    {
+        if (page.Length > 64) return Results.BadRequest(new { error = "Invalid page id." });
+        return Results.Json(push.Emit("goto", JsonSerializer.SerializeToElement(new { page, countdown = 0, @lock = lockMode, androidOnly = true })));
+    }
+    if (lockMode.Length > 0)
+        return Results.Json(push.Emit("goto", JsonSerializer.SerializeToElement(new { @lock = lockMode, androidOnly = true })));
+    return Results.BadRequest(new { error = "Missing page id." });
+});
+
+// Installed Windows Start Menu apps for adding/removing app shortcuts directly from the Shortcuts & Apps page
+app.MapGet("/api/shortcuts/windows-apps", (ConfigStore cfg) =>
+    Results.Json(WindowsAppsCatalog.ListForPhone(cfg.Get())));
+app.MapPost("/api/shortcuts/windows-apps/open", (string id, HttpRequest req) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    if (!OperatingSystem.IsWindows()) return Results.NotFound();
+    var app = WindowsAppsCatalog.Scan().FirstOrDefault(x => x.Id == id);
+    if (app == null || !File.Exists(app.Path)) return Results.NotFound();
+    try
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Path) { UseShellExecute = true })?.Dispose();
+        return Results.Ok();
+    }
+    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+    { return Results.BadRequest(new { error = "Windows could not open this shortcut." }); }
+});
+app.MapPost("/api/shortcuts/windows-apps/add", (string id, HttpRequest req, ConfigStore cfg, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var (status, body) = WindowsAppsCatalog.AddShortcut(id, cfg, push);
+    return Results.Json(body, statusCode: status);
+});
+app.MapPost("/api/shortcuts/windows-apps/remove", (string id, HttpRequest req, ConfigStore cfg, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var (status, body) = WindowsAppsCatalog.RemoveShortcut(id, cfg, push);
+    return Results.Json(body, statusCode: status);
+});
+
+// Antigravity IDE project / folder shortcuts for opening or pinning specific folders from the phone/PWA
+app.MapGet("/api/shortcuts/antigravity-projects", (ConfigStore cfg) =>
+    Results.Json(AntigravityProjects.ListForPhone(cfg.Get())));
+app.MapPost("/api/shortcuts/antigravity-projects/open", async (HttpRequest req, ConfigStore cfg, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    AntigravityProjects.FolderRequest? body = null;
+    try { if (req.ContentLength is > 0) body = await req.ReadFromJsonAsync<AntigravityProjects.FolderRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid request." }); }
+    var id = body?.Id ?? req.Query["id"].ToString();
+    var path = body?.Path ?? req.Query["path"].ToString();
+    var (status, result) = AntigravityProjects.OpenFolder(id, path, cfg.Get());
+    return Results.Json(result, statusCode: status);
+});
+app.MapPost("/api/shortcuts/antigravity-projects/add", async (HttpRequest req, ConfigStore cfg, PushStore push, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    AntigravityProjects.FolderRequest? body = null;
+    try { if (req.ContentLength is > 0) body = await req.ReadFromJsonAsync<AntigravityProjects.FolderRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid request." }); }
+    var id = body?.Id ?? req.Query["id"].ToString();
+    var path = body?.Path ?? req.Query["path"].ToString();
+    var label = body?.Label ?? req.Query["label"].ToString();
+    var (status, result) = AntigravityProjects.AddShortcut(id, path, label, cfg, push);
+    return Results.Json(result, statusCode: status);
+});
+app.MapPost("/api/shortcuts/antigravity-projects/remove", (string id, HttpRequest req, ConfigStore cfg, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var (status, result) = AntigravityProjects.RemoveShortcut(id, cfg, push);
+    return Results.Json(result, statusCode: status);
+});
+
+// Codex project / folder shortcuts for opening or pinning specific folders from the phone/PWA
+app.MapGet("/api/shortcuts/codex-projects", (ConfigStore cfg) =>
+    Results.Json(CodexProjects.ListForPhone(cfg.Get())));
+app.MapPost("/api/shortcuts/codex-projects/open", async (HttpRequest req, ConfigStore cfg, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    CodexProjects.FolderRequest? body = null;
+    try { if (req.ContentLength is > 0) body = await req.ReadFromJsonAsync<CodexProjects.FolderRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid request." }); }
+    var id = body?.Id ?? req.Query["id"].ToString();
+    var path = body?.Path ?? req.Query["path"].ToString();
+    var (status, result) = CodexProjects.OpenFolder(id, path, cfg.Get());
+    return Results.Json(result, statusCode: status);
+});
+app.MapPost("/api/shortcuts/codex-projects/add", async (HttpRequest req, ConfigStore cfg, PushStore push, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    CodexProjects.FolderRequest? body = null;
+    try { if (req.ContentLength is > 0) body = await req.ReadFromJsonAsync<CodexProjects.FolderRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid request." }); }
+    var id = body?.Id ?? req.Query["id"].ToString();
+    var path = body?.Path ?? req.Query["path"].ToString();
+    var label = body?.Label ?? req.Query["label"].ToString();
+    var (status, result) = CodexProjects.AddShortcut(id, path, label, cfg, push);
+    return Results.Json(result, statusCode: status);
+});
+app.MapPost("/api/shortcuts/codex-projects/remove", (string id, HttpRequest req, ConfigStore cfg, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var (status, result) = CodexProjects.RemoveShortcut(id, cfg, push);
+    return Results.Json(result, statusCode: status);
+});
 
 app.MapGet("/api/lan", (ConfigStore cfg) => Results.Json(new
 {
@@ -654,10 +1071,50 @@ app.MapGet("/", () =>
 });
 // The phone's panel (embedded at build time) for the live preview in the layout editor, and for the browser panel on the
 // Wi-Fi port while it is on (#41; the gate serves these files there without a session, see BrowserPanel).
-app.MapGet("/panel/{*file}", (string? file, HttpRequest req) =>
+var panelBuild = typeof(AppPaths).Module.ModuleVersionId.ToString("N");
+app.MapGet("/panel/{*file}", (string? file, HttpRequest req, HttpResponse res) =>
 {
     if (string.IsNullOrEmpty(file) && !req.Path.Value!.EndsWith('/')) return Results.Redirect("/panel/" + req.QueryString);
     file = string.IsNullOrEmpty(file) ? "index.html" : file;
+    if (req.HttpContext.Connection.LocalPort == activeLanPort)
+    {
+        res.Headers.CacheControl = "no-store";
+        // Only the bundled Spotify document may be framed by this same-origin dashboard.
+        if (file == "spotify.html")
+        {
+            res.Headers["X-Frame-Options"] = "SAMEORIGIN";
+            res.Headers["Content-Security-Policy"] = "frame-ancestors 'self'; default-src 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+        }
+        if (file == "version.json") return Results.Json(new { build = panelBuild });
+        if (file == "index.html")
+        {
+            using var html = new StreamReader(AppPaths.Resource("www/index.html")!);
+            var body = html.ReadToEnd().Replace("__PHONEBOX_BUILD__", panelBuild);
+            // Append ?v=<panelBuild> to classic scripts, stylesheets, and icons so repeat PWA opens hit
+            // immutable cache. Keep main.js unversioned so ES module imports ('./main.js') share one instance.
+            body = System.Text.RegularExpressions.Regex.Replace(
+                body,
+                @"(?<prefix>\b(?:src|href)=""(?<path>(?!main\.js\b)[A-Za-z0-9._/\-]+\.(?:css|js|png|svg|woff2?)))""",
+                m => $"{m.Groups["prefix"].Value}?v={panelBuild}\"");
+            return Results.Content(body, "text/html; charset=utf-8");
+        }
+        // Versioned asset URLs (?v=<panelBuild>) are immutable for this build so repeat PWA opens
+        // skip 100+ revalidation round-trips; unversioned ES module imports revalidate via ETag 304.
+        var tag = "\"" + panelBuild + "\"";
+        res.Headers.ETag = tag;
+        if (req.Query["v"].ToString() == panelBuild)
+        {
+            res.Headers.CacheControl = "private, max-age=31536000, immutable";
+        }
+        else
+        {
+            // Allow storing in local cache and instant 0-byte 304 revalidation on repeat opens,
+            // while immediately serving fresh 200 OK whenever panelBuild changes.
+            res.Headers.CacheControl = "private, max-age=0, must-revalidate";
+        }
+        if (req.Headers.IfNoneMatch.Any(v => string.Equals(v, tag, StringComparison.Ordinal) || string.Equals(v, "W/" + tag, StringComparison.Ordinal)))
+            return Results.StatusCode(StatusCodes.Status304NotModified);
+    }
     // index.html, main.js, style.css…, the widget modules in widgets/ and the font files in fonts/ (PanelFiles)
     if (PanelFiles.ContentType(file) is not { } type) return Results.NotFound();
     return AppPaths.Resource("www/" + file) is { } s ? Results.Stream(s, type) : Results.NotFound();
@@ -928,6 +1385,21 @@ app.MapGet("/api/guba", async (ConfigStore cfg, string? code, int? count) =>
 });
 
 // Phone mic status for the settings page and scripts (local port only: not a phone path, see Lan.AllowedOverLan).
+// Paired native phones only. A browser cookie cannot authorize audio injection.
+app.MapPost("/api/phone/mic", async (HttpRequest req, PhoneMic mic, ConfigStore cfg, CancellationToken ct) =>
+{
+    var device = req.Headers["X-PhoneBox-Device"].ToString();
+    if (!req.IsHttps || req.HttpContext.Connection.LocalPort != activeLanPort ||
+        device.Length is 0 or > 64 || !req.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.Ordinal) ||
+        Lan.AuthorizeRequest(cfg.Get().Lan, "POST", req.Path, req.Headers.Origin.ToString(), req.Headers.Authorization, null) != Lan.LanAccess.Phone)
+        return Results.StatusCode(403);
+    if (req.ContentLength is not long size || size < 0 || size > 19200 || size % 4 != 0)
+        return Results.BadRequest();
+    var pcm = new byte[(int)size];
+    await req.Body.ReadExactlyAsync(pcm, ct);
+    return Results.StatusCode(mic.WifiFrame(device, pcm) ? 200 : 204);
+});
+
 app.MapGet("/api/phone-mic", (PhoneMic mic) => Results.Json(new { mic = mic.Snapshot() }));
 app.MapPost("/api/phone-mic/mute", (bool? muted, PhoneMic mic) =>
 {
@@ -941,6 +1413,170 @@ app.MapPost("/api/phone-mic/setup", async (ConfigStore cfg, CancellationToken ct
     using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1) };
     var r = await PhoneDeviceSetup.SetupMicAsync(cfg, PhoneDeviceSetup.PlaybackDevices, (url, t) => PhoneDeviceSetup.DownloadAsync(http, url, t), ct);
     return Results.Json(r);
+});
+
+// Multi-device Phone Speaker (Windows loopback -> Android native AudioTrack & multiple Web/PWA clients with L/R/Stereo routing)
+app.MapGet("/api/speaker/state", (PhoneSpeaker speaker) => Results.Json(speaker.Snapshot()));
+app.MapPost("/api/speaker/action", async (HttpRequest req, PhoneSpeaker speaker, CancellationToken ct) =>
+{
+    PhoneSpeaker.ActionRequest? body = null;
+    try { body = await req.ReadFromJsonAsync<PhoneSpeaker.ActionRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid JSON." }); }
+    if (body is null) return Results.BadRequest(new { error = "Missing body." });
+    return Results.Json(speaker.ApplyAction(body));
+});
+app.MapGet("/api/speaker/stream", async (HttpContext ctx, string? id, string? name, string? kind, PhoneSpeaker speaker, IHostApplicationLifetime life) =>
+{
+    var devId = !string.IsNullOrWhiteSpace(id) ? id : ctx.Request.Headers["X-PhoneBox-Device"].ToString();
+    var devName = !string.IsNullOrWhiteSpace(name) ? name : ctx.Request.Headers["X-PhoneBox-Model"].ToString();
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, life.ApplicationStopping);
+    await speaker.ServeHttpStreamAsync(ctx, devId, devName, kind ?? "android", linked.Token);
+});
+app.Map("/api/speaker/ws", async (HttpContext ctx, string? id, string? name, string? kind, PhoneSpeaker speaker, IHostApplicationLifetime life) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, life.ApplicationStopping);
+    await speaker.ServeWebSocketAsync(ws, id, name, kind ?? "pwa", linked.Token);
+});
+
+// Live Lyrics Studio mode & 3-photo moving canvas controller (synced between PWA controller and Android display)
+// Optional Canvas metadata lookup. Never send account credentials or accept arbitrary media hosts.
+var canvasClient = new HttpClient(new HttpClientHandler
+{
+    AllowAutoRedirect = false, UseCookies = false, UseProxy = true,
+    AutomaticDecompression = DecompressionMethods.All
+})
+{
+    Timeout = TimeSpan.FromSeconds(7), MaxResponseContentBufferSize = 65536
+};
+canvasClient.DefaultRequestHeaders.UserAgent.ParseAdd("PhoneBox/1.0 (+https://github.com/ersinkoc/phonebox)");
+canvasClient.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+app.Lifetime.ApplicationStopped.Register(canvasClient.Dispose);
+app.MapGet("/api/lyrics-studio/canvas/{id}", async (string id, HttpResponse response, CancellationToken ct) =>
+{
+    response.Headers.CacheControl = "no-store";
+    if (id.Length != 22 || !id.All(char.IsAsciiLetterOrDigit)) return Results.BadRequest();
+    try
+    {
+        using var reply = await canvasClient.GetAsync("https://spotify-canva.vercel.app/api/canvas?trackId=" + id, ct);
+        if (!reply.IsSuccessStatusCode)
+            return Results.Json(new { id, url = "", reason = "provider-" + (int)reply.StatusCode });
+        using var doc = JsonDocument.Parse(await reply.Content.ReadAsByteArrayAsync(ct));
+        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+            doc.RootElement.TryGetProperty("canvasesList", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in list.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object ||
+                    !entry.TryGetProperty("trackUri", out var track) || track.ValueKind != JsonValueKind.String ||
+                    track.GetString() != "spotify:track:" + id ||
+                    !entry.TryGetProperty("canvasUrl", out var url) || url.ValueKind != JsonValueKind.String) continue;
+                var clip = url.GetString();
+                if (Uri.TryCreate(clip, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
+                    uri.Host == "canvaz.scdn.co" && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+                    uri.AbsolutePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+                    return Results.Json(new { id, url = uri.AbsoluteUri });
+            }
+        }
+    }
+    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+    {
+        var reason = ex is HttpRequestException http ? http.HttpRequestError.ToString() : ex.GetType().Name;
+        return Results.Json(new { id, url = "", reason });
+    }
+    return Results.Json(new { id, url = "", reason = "no-match" });
+});
+
+app.MapGet("/api/lyrics-studio", (ConfigStore cfg) => Results.Json(cfg.Get().LyricsStudio));
+app.MapPost("/api/lyrics-studio", async (HttpRequest req, ConfigStore cfg, PushStore push, CancellationToken ct) =>
+{
+    LyricsStudioPatch? patch = null;
+    try { patch = await req.ReadFromJsonAsync<LyricsStudioPatch>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid JSON." }); }
+    if (patch is null) return Results.BadRequest(new { error = "Missing body." });
+
+    cfg.SetLyricsStudio(ls =>
+    {
+        if (patch.Mode is { } m)
+        {
+            var mv = m.Trim().ToLowerInvariant();
+            ls.Mode = mv is "brat" or "wallpaper" or "canvas" ? mv : "default";
+            if (patch.TextStyle is null && patch.Bg is null)
+            {
+                if (ls.Mode == "brat") { ls.TextStyle = "brat"; ls.Bg = "black"; }
+                else if (ls.Mode == "wallpaper") { ls.TextStyle = "classic"; ls.Bg = "wallpaper"; }
+                else if (ls.Mode == "canvas") { ls.TextStyle = "classic"; ls.Bg = "canvas"; }
+                else { ls.TextStyle = "classic"; ls.Bg = "black"; }
+            }
+        }
+        if (patch.TextStyle is { } ts)
+        {
+            var tsv = ts.Trim().ToLowerInvariant();
+            ls.TextStyle = tsv is "classic" or "focus" or "brat" or "karaoke" or "cinema" or "typewriter"
+                or "sing" or "neon" or "poster" or "flash" or "vinyl" or "thread"
+                ? tsv : "classic";
+        }
+        if (patch.Bg is { } bg)
+        {
+            var bgv = bg.Trim().ToLowerInvariant();
+            ls.Bg = bgv is "wallpaper" or "black" or "canvas" or "ambient" or "video" or "mesh" or "gradient" or "spotlight"
+                ? bgv : "wallpaper";
+        }
+        static bool IsHex(string? c) => c is { Length: 7 } && c[0] == '#' && c.Skip(1).All(Uri.IsHexDigit);
+        if (IsHex(patch.BgColor1)) ls.BgColor1 = patch.BgColor1!.ToLowerInvariant();
+        if (IsHex(patch.BgColor2)) ls.BgColor2 = patch.BgColor2!.ToLowerInvariant();
+        if (patch.BgBlur is int bgBlur) ls.BgBlur = Math.Clamp(bgBlur, 0, 100);
+        if (patch.Align is { } al)
+        {
+            var alv = al.Trim().ToLowerInvariant();
+            ls.Align = alv is "left" or "right" ? alv : "center";
+        }
+        if (patch.ShowHeader.HasValue) ls.ShowHeader = patch.ShowHeader.Value;
+        if (patch.ShowSideArt.HasValue) ls.ShowSideArt = patch.ShowSideArt.Value;
+        if (patch.ShowProgress.HasValue) ls.ShowProgress = patch.ShowProgress.Value;
+        if (patch.CanvasLayout is { } cl)
+            ls.CanvasLayout = cl.Trim().ToLowerInvariant() == "triptych" ? "triptych" : "drift";
+        if (patch.Speed is { } sp)
+            ls.Speed = sp.Trim().ToLowerInvariant() is "off" or "slow" or "fast" ? sp.Trim().ToLowerInvariant() : "medium";
+        if (patch.WaveStyle is "off" or "bars" or "dots" or "ripple" or "orbit" or "equalizer") ls.WaveStyle = patch.WaveStyle;
+        if (patch.WaveSpeed is "slow" or "medium" or "fast") ls.WaveSpeed = patch.WaveSpeed;
+        if (patch.WaveSize is int size) ls.WaveSize = Math.Clamp(size, 50, 150);
+        if (IsHex(patch.WaveColor)) ls.WaveColor = patch.WaveColor!.ToLowerInvariant();
+        if (patch.Font is "sans" or "serif" or "mono" or "display" or "hand" or "rounded" or "condensed") ls.Font = patch.Font;
+        if (patch.Case is "normal" or "upper" or "lower") ls.Case = patch.Case;
+        if (patch.TextFx is "solid" or "gradient" or "outline" or "pill" or "shadow3d") ls.TextFx = patch.TextFx;
+        if (patch.Fx is "none" or "grain" or "vhs" or "aurora" or "sparkle" or "vignette" or "rain" or "prism" or "grid") ls.Fx = patch.Fx;
+        if (patch.Glow is int glow) ls.Glow = Math.Clamp(glow, 0, 100);
+        if (patch.Accent is { } accent)
+            ls.Accent = IsHex(accent) ? accent.ToLowerInvariant() : "";
+        if (patch.LineGap is "compact" or "normal" or "airy") ls.LineGap = patch.LineGap;
+        if (patch.Dim.HasValue) ls.Dim = Math.Clamp(patch.Dim.Value, 0, 85);
+        if (patch.FontScale.HasValue) ls.FontScale = Math.Clamp(patch.FontScale.Value, 75, 145);
+        if (patch.OffsetMs.HasValue) ls.OffsetMs = Math.Clamp(patch.OffsetMs.Value, -3000, 3000);
+        if (patch.Photos is not null)
+        {
+            var next = new List<string>(3);
+            for (var i = 0; i < 3; i++)
+            {
+                var p = i < patch.Photos.Count ? (patch.Photos[i] ?? "").Trim() : "";
+                // Accept only safe data:image/* (<= 450 KB) or http(s) URLs, else empty (= auto song art)
+                if (p.Length > 460_000 || (p.Length > 0 && !p.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
+                    && !p.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !p.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+                    p = "";
+                next.Add(p);
+            }
+            ls.Photos = next;
+        }
+    });
+
+    var current = cfg.Get().LyricsStudio;
+    push.Emit("lyrics-studio", JsonSerializer.SerializeToElement(current, ConfigStore.WriteOpts));
+    return Results.Json(current);
 });
 app.MapPost("/api/phone/open", async (AdbReverse adb) => { await adb.OpenPanelAsync(); return Results.Ok(); });
 
@@ -1025,7 +1661,8 @@ object State(IServiceProvider sp, long? ev, bool includeAndroid = true, string? 
     var cfgStore = sp.GetRequiredService<ConfigStore>();
     var cfgNow = StateParts.Read("config", () => cfgStore.Get());
     var deck = sp.GetRequiredService<ControlDeck>();
-    var mediaNow = StateParts.Read("media", () => deck.EffectiveMedia(sp.GetRequiredService<MediaMonitor>().Peek()));
+    var videoMeta = sp.GetRequiredService<VideoMetadataService>();
+    var mediaNow = StateParts.Read("media", () => videoMeta.Enrich(deck.EffectiveMedia(sp.GetRequiredService<MediaMonitor>().Peek())));
     var audioControl = sp.GetRequiredService<AudioControl>();
     var audioNow = StateParts.Read("audio", () => audioControl.Snapshot());
     var zoneNow = LocalZone.Now();
@@ -1612,6 +2249,42 @@ app.MapPost("/api/lyrics/files", async (LyricsConfig folder, LyricsService lyric
     Results.Json(new { files = await lyrics.CountFiles(folder.Folder, ct) }));
 
 // Battery levels of wireless devices (headphones, mice, keyboards…), for the Device batteries widget.
+app.MapMethods("/api/controls/spotify/panel/{**operation}", ["GET", "POST"], SpotifyPanel.Handle);
+app.MapGet("/api/batteries/panel", (HttpResponse res) =>
+{
+    res.Headers.CacheControl = "no-store";
+    return Results.Json(DeviceLevels.Snapshot());
+});
+app.MapPost("/api/iphone-level", (HttpRequest req, int level) =>
+{
+    if (req.HttpContext.Connection.LocalPort != activeLanPort || !req.IsHttps ||
+        !DeviceLevels.Allowed(req.Headers.Authorization)) return Results.StatusCode(403);
+    if (level is < 0 or > 100) return Results.BadRequest();
+    DeviceLevels.Update(level);
+    return Results.NoContent();
+});
+app.MapGet("/battery", (HttpRequest req, HttpResponse res) =>
+{
+    if (req.HttpContext.Connection.LocalPort != Port) return Results.NotFound();
+    res.Headers.CacheControl = "no-store";
+    res.Headers["X-Frame-Options"] = "DENY";
+    var host = Lan.Addresses().FirstOrDefault(x => x.StartsWith("192.168.", StringComparison.Ordinal)) ?? Lan.Addresses().FirstOrDefault();
+    return Results.Content($$"""
+        <!doctype html><meta charset="utf-8"><title>PhoneBox batteries</title>
+        <style>body{background:#111517;color:#f3f4f5;font:17px/1.6 system-ui;max-width:740px;margin:7vh auto;padding:20px}code,output{color:#95e2ca;overflow-wrap:anywhere}output{font-size:22px}li{margin:.8em 0}</style>
+        <h1>Device batteries</h1><output id="levels">Reading…</output>
+        <h2>Connect your iPhone</h2>
+        <ol><li>In Shortcuts, create a shortcut named PhoneBox Battery. Add <b>Get Battery Level</b>.</li>
+        <li>Add <b>Get Contents of URL</b>. Paste this address and insert the Battery Level variable after the equals sign.<br>
+        <code>https://{{System.Net.WebUtility.HtmlEncode(host)}}:{{activeLanPort}}/api/iphone-level?level=</code></li>
+        <li>Choose <b>POST</b>. Under Headers, add <b>Authorization</b> with this private value.<br><code>Bearer {{DeviceLevels.SetupKey}}</code></li>
+        <li>Run it on your home Wi-Fi. Choose Allow when asked. In Automation, run it immediately when PhoneBox or Shortcuts opens, the charger connects or disconnects, or battery level crosses your chosen thresholds.</li></ol>
+        <p>iPhone readings expire after an hour. A dash means there is no recent reading.</p>
+        <script>async function refresh(){const d=await(await fetch('/api/batteries/panel')).json();const pct=n=>n==null?'–':n+'%';
+        document.querySelector('output').textContent='Windows '+pct(d.pc)+' · Xiaomi '+pct(d.mi)+' · iPhone '+pct(d.iphone)}
+        refresh();setInterval(refresh,15000)</script>
+        """, "text/html; charset=utf-8");
+});
 app.MapGet("/api/batteries", (BatteryMonitor b) => Results.Json(new { devices = b.Snapshot() }));
 
 // Clipboard history widget: the texts copied while a widget allows recording (memory only); the phone picks one by id
@@ -1976,6 +2649,17 @@ app.MapPost("/api/work/show", (string? id, ConfigStore cfg, SessionMonitor sessi
 // "Show the conversation on the phone" setting is on; only a session the monitor currently sees.
 app.MapGet("/api/work/conversation", async (HttpContext ctx, string id, ConfigStore cfg, SessionMonitor sessions, CancellationToken ct) =>
 {
+    // an Antigravity conversation: live messages and tool-call steps from its local transcript.jsonl
+    ChatQueue.Attach(sessions);
+    var queued = ChatQueue.SnapshotForPhone(id);
+    if (id.StartsWith("antigravity:", StringComparison.Ordinal))
+    {
+        var view = AntigravityChat.ForPhone(cfg.Get().Antigravity.Sessions, id);
+        return Results.Json(MergeQueued(view, queued));
+    }
+    // a Codex session: human-readable messages and tool-call steps from its local rollout-*.jsonl
+    if (id.StartsWith("codex:", StringComparison.Ordinal))
+        return Results.Json(MergeQueued(CodexChat.ForPhone(id, cfg.Get().CodexBar.ExtraCodexHomes), queued));
     // DSH keeps the chat in the session log the monitor already found, so it needs no home lookup.
     if (id.StartsWith("dsh:", StringComparison.Ordinal))
         return Results.Json(DshTranscript.ForEndpoint(cfg, sessions, id));
@@ -1998,7 +2682,101 @@ app.MapGet("/api/work/conversation", async (HttpContext ctx, string id, ConfigSt
     var (rows, claudeDir) = sessions.ConversationSource(id);
     // a native extra-folder session is read from its own folder (ForPhone prefers claudeDir), so the WSL check doesn't apply
     usable |= claudeDir is not null;
-    return Results.Json(ClaudeTranscript.ForPhone(cfg.Get().Claude.ShareConversation, usable ? rows : [], id, home, claudeDir));
+    return Results.Json(MergeQueued(ClaudeTranscript.ForPhone(cfg.Get().Claude.ShareConversation, usable ? rows : [], id, home, claudeDir), queued));
+});
+
+static object MergeQueued(object payload, IReadOnlyList<object> queued)
+{
+    if (queued.Count == 0) return payload;
+    var node = JsonSerializer.SerializeToNode(payload)?.AsObject();
+    if (node is null) return payload;
+    node["queued"] = JsonSerializer.SerializeToNode(queued);
+    return node;
+}
+
+static void ExecuteSmoothTrackpad(TrackpadPayload msg)
+{
+    var action = (msg.Type ?? msg.Action)?.ToLowerInvariant();
+    if (action == "text")
+    {
+        if (!string.IsNullOrEmpty(msg.Text) && msg.Text.Length <= 512)
+            KeySender.TypeText(msg.Text);
+        return;
+    }
+    if (action == "key")
+    {
+        if (!string.IsNullOrWhiteSpace(msg.Key) && msg.Key.Length <= 64)
+        {
+            try
+            {
+                foreach (var combo in KeySender.Parse(msg.Key))
+                    KeySender.SendCombo(combo);
+            }
+            catch (ArgumentException) { }
+        }
+        return;
+    }
+    if (action is "moveto" or "tap" or "doubletap" or "righttap" or "touchdown" or "touchup")
+    {
+        if (msg.X is { } nx && msg.Y is { } ny && double.IsFinite(nx) && double.IsFinite(ny))
+        {
+            if (BrowserScreen.MapNormalizedToScreen(nx, ny) is { } pt)
+            {
+                KeySender.MouseMoveTo(pt.X, pt.Y);
+                if (action == "tap") KeySender.MouseClick();
+                else if (action == "doubletap") { KeySender.MouseClick(); Thread.Sleep(45); KeySender.MouseClick(); }
+                else if (action == "righttap") KeySender.MouseRightClick();
+                else if (action == "touchdown") KeySender.MouseDown();
+                else if (action == "touchup") KeySender.MouseUp();
+            }
+            return;
+        }
+        if (action == "touchup") { KeySender.MouseUp(); return; }
+        return;
+    }
+    if (action == "move")
+    {
+        var dx = msg.Dx is { } vx && double.IsFinite(vx) ? Math.Clamp((int)Math.Round(vx), -500, 500) : 0;
+        var dy = msg.Dy is { } vy && double.IsFinite(vy) ? Math.Clamp((int)Math.Round(vy), -500, 500) : 0;
+        if (dx == 0 && dy == 0) return;
+        KeySender.MouseMove(dx, dy);
+        return;
+    }
+    TrackpadHandler.Execute(msg);
+}
+
+app.MapPost("/api/work/prompt", async (HttpRequest req, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    AntigravityChat.PromptRequest? body;
+    try { body = await req.ReadFromJsonAsync<AntigravityChat.PromptRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid request." }); }
+    if (body is null) return Results.BadRequest(new { error = "Empty request." });
+    if (body.Mode == "desktop")
+    {
+#if WINDOWS
+        var resultDesktop = await DesktopCodex.SendAsync(body, ct);
+        return Results.Json(resultDesktop.Body, statusCode: resultDesktop.Status);
+#else
+        return Results.BadRequest(new { error = "Desktop chat requires Windows." });
+#endif
+    }
+    var (status, result) = await AntigravityChat.SendPromptAsync(body, ct);
+    return Results.Json(result, statusCode: status);
+});
+
+app.MapPost("/api/work/prompt/flush", async (string id, string? itemId, HttpRequest req, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var (status, result) = await ChatQueue.FlushAsync(id, itemId, ct);
+    return Results.Json(result, statusCode: status);
+});
+
+app.MapDelete("/api/work/prompt/queue", (string id, string? itemId, HttpRequest req) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var (status, result) = ChatQueue.Cancel(id, itemId);
+    return Results.Json(result, statusCode: status);
 });
 
 // Codex uses the same PermissionRequest decision contract, through ~/.codex/hooks.json.
@@ -2209,7 +2987,7 @@ app.MapGet("/api/spectrum", (SpectrumAnalyzer spectrum) =>
 // Output of a command widget (the command itself stays here).
 app.MapGet("/api/widget/{page}/{widget}", CommandRunner.Answer);
 
-app.MapGet("/api/config", (ConfigStore cfg, HttpRequest req, ShortcutIconUploads icons, SoundUploads sounds, WallpaperStore wallpaper, PagePictures pagePictures, FontStore font, PluginStore pluginStore) =>
+app.MapGet("/api/config", (ConfigStore cfg, HttpRequest req, ShortcutIconUploads icons, SoundUploads sounds, WallpaperStore wallpaper, VerticalWallpaperStore verticalWallpaper, PagePictures pagePictures, FontStore font, PluginStore pluginStore) =>
 {
     var (settings, version) = cfg.GetLive();
     // the phone the request came from (its tunnel key) is the one "Phone to use" names, also by a remembered phone's
@@ -2223,7 +3001,9 @@ app.MapGet("/api/config", (ConfigStore cfg, HttpRequest req, ShortcutIconUploads
         config = settings.ToPublic(device,
             s => icons.Revision(s.Id) is { } up ? (up, true) : (ShortcutIcons.Revision(s), false), wallpaper.Revision(), standby,
             pagePicture: pagePictures.Revision, soundRev: sounds.Revision, customFont: font.Info(),
-            plugins: pluginStore.Announce(settings, device), minSize: t => pluginStore.MinSize(settings, t))
+            plugins: pluginStore.Announce(settings, device), minSize: t => pluginStore.MinSize(settings, t),
+            wallpaperFolder: wallpaper.FolderImages(), verticalWallpaperFolder: verticalWallpaper.Store.FolderImages(),
+            browser: req.HttpContext.Connection.LocalPort == activeLanPort && req.Cookies.ContainsKey(BrowserPanel.CookieName))
     });
 });
 
@@ -2254,12 +3034,66 @@ app.MapDelete("/api/settings/font", (HttpRequest req, ConfigStore cfg, FontStore
 
 // The panel's wallpaper (Settings › Display), or with ?page=<id> that page's own picture (its photo background's "A
 // picture for this page", Settings › Pages). The panel asks with ?v=<revision>, so the picture may be kept for good.
-app.MapGet("/api/wallpaper", (WallpaperStore wallpaper, PagePictures pagePictures, ConfigStore cfg, HttpResponse res, string? v, string? page) =>
-    WallpaperFile(wallpaper, pagePictures, cfg, res, v, page));
+app.MapGet("/api/wallpaper", (WallpaperStore wallpaper, VerticalWallpaperStore verticalWallpaper, PagePictures pagePictures, ConfigStore cfg, HttpResponse res, string? v, string? page, string? file, string? orientation) =>
+    WallpaperFile(string.Equals(orientation, "vertical", StringComparison.OrdinalIgnoreCase) ? verticalWallpaper.Store : wallpaper, pagePictures, cfg, res, v, page, file));
 // Uploading and removing it: under /api/settings, so local only like the rest of the settings API. The version bump
 // tells connected phones to load the config, and with it the new revision. A page picture needs a saved page.
 app.MapPost("/api/settings/wallpaper", (HttpRequest req, ConfigStore cfg, WallpaperStore wallpaper, PagePictures pagePictures, string? page) =>
     UploadWallpaperAsync(req, cfg, wallpaper, pagePictures, page));
+app.MapGet("/api/settings/wallpaper-gallery", (WallpaperStore wallpaper, HttpResponse res) =>
+{
+    res.Headers.CacheControl = "no-store";
+    var ids = wallpaper.FolderImages().Select(image => image.Id).ToArray();
+    var now = DateTimeOffset.UtcNow;
+    var salt = string.Join("\n", ids);
+    string? Pick(DateTimeOffset time) => ids.Length == 0 ? null : ids[WallpaperStore.FolderIndex(time, ids.Length, salt)];
+    return Results.Json(new { ids, current = Pick(now), next = Pick(now.AddHours(1)),
+        changeAt = (now.ToUnixTimeSeconds() / 3600 + 1) * 3600000 });
+});
+app.MapPost("/api/settings/wallpaper-folder", UploadWallpaperFolderAsync);
+app.MapGet("/api/settings/vertical-wallpaper-folder", (ConfigStore cfg, VerticalWallpaperStore verticalWallpaper) =>
+{
+    var path = cfg.Get().Display.Wallpaper.VerticalFolderPath ?? "";
+    var imgs = verticalWallpaper.Store.FolderImages();
+    return Results.Json(new { path, count = imgs.Count, files = imgs });
+});
+app.MapPost("/api/settings/vertical-wallpaper-folder", async (HttpRequest req, ConfigStore cfg, VerticalWallpaperStore verticalWallpaper) =>
+{
+    if (req.HttpContext.Connection.LocalPort != Port) return Results.NotFound();
+    JsonElement body;
+    try { body = await req.ReadFromJsonAsync<JsonElement>(); }
+    catch { return Results.BadRequest(new { ok = false, error = "Invalid JSON." }); }
+    var path = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String
+        ? p.GetString()?.Trim() : null;
+    if (!string.IsNullOrWhiteSpace(path))
+    {
+        var expanded = path.StartsWith('~')
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[1..].TrimStart('/', '\\'))
+            : path;
+        if (!Directory.Exists(expanded))
+            return Results.BadRequest(new { ok = false, error = "Folder does not exist on this PC." });
+    }
+    var (live, ver) = cfg.GetLive();
+    var copy = JsonSerializer.Deserialize<AgentConfig>(JsonSerializer.Serialize(live, ConfigStore.WriteOpts), ConfigStore.WriteOpts)!;
+    copy.Display.Wallpaper.VerticalFolderPath = string.IsNullOrWhiteSpace(path) ? null : path;
+    var saveErr = cfg.Save(JsonSerializer.Serialize(copy, ConfigStore.WriteOpts), ver, out _);
+    if (saveErr is not null) return Results.Conflict(new { ok = false, error = saveErr });
+    var (_, count, syncErr) = verticalWallpaper.Store.SyncFromDirectory(copy.Display.Wallpaper.VerticalFolderPath);
+    cfg.Touch();
+    return Results.Json(new { ok = syncErr is null, path = copy.Display.Wallpaper.VerticalFolderPath ?? "", count, error = syncErr });
+});
+app.MapDelete("/api/settings/vertical-wallpaper-folder", (HttpRequest req, ConfigStore cfg, VerticalWallpaperStore verticalWallpaper) =>
+{
+    if (req.HttpContext.Connection.LocalPort != Port) return Results.NotFound();
+    var (live, ver) = cfg.GetLive();
+    var copy = JsonSerializer.Deserialize<AgentConfig>(JsonSerializer.Serialize(live, ConfigStore.WriteOpts), ConfigStore.WriteOpts)!;
+    copy.Display.Wallpaper.VerticalFolderPath = null;
+    var saveErr = cfg.Save(JsonSerializer.Serialize(copy, ConfigStore.WriteOpts), ver, out _);
+    if (saveErr is not null) return Results.Conflict(new { ok = false, error = saveErr });
+    verticalWallpaper.Store.Remove();
+    cfg.Touch();
+    return Results.Json(new { ok = true, count = 0 });
+});
 app.MapDelete("/api/settings/wallpaper", (HttpRequest req, ConfigStore cfg, WallpaperStore wallpaper, PagePictures pagePictures, string? page) =>
 {
     lock (IconCommit)
@@ -2314,10 +3148,15 @@ app.MapPost("/api/phones/{id}/allow", (string id, HttpRequest req, ConfigStore c
     return PhoneAccessResponse(PhoneAccess.SetBlocked(cfg, id, blocked: false, expected, usbLink), cfg);
 });
 
-app.MapGet("/api/art", (int? id, MediaMonitor media, KodiMonitor kodi, SonosMonitor sonos) =>
-    id >= SonosMonitor.FirstArtId ? (sonos.Art(id.Value) is { } cover ? Results.File(cover.Bytes, cover.Mime) : Results.NotFound())
-    : id >= KodiMonitor.FirstArtId ? (kodi.Art(id.Value) is { } picture ? Results.File(picture.Bytes, picture.Mime) : Results.NotFound())
-    : media.Art is { } art ? Results.File(art.Bytes, art.Mime) : Results.NotFound());
+app.MapGet("/api/art", (int? id, string? t, HttpResponse res, MediaMonitor media, KodiMonitor kodi, SonosMonitor sonos, SpotifyRemoteMonitor spotifyRemote, VideoMetadataService videoMeta) =>
+{
+    if (!string.IsNullOrWhiteSpace(t)) res.Headers.CacheControl = "private, max-age=86400";
+    return id >= VideoMetadataService.FirstArtId ? (videoMeta.Art(id.Value) is { } vPoster ? Results.File(vPoster.Bytes, vPoster.Mime) : Results.NotFound())
+        : id >= SpotifyRemoteMonitor.FirstArtId ? (spotifyRemote.Art(id.Value) is { } spCover ? Results.File(spCover.Bytes, spCover.Mime) : Results.NotFound())
+        : id >= SonosMonitor.FirstArtId ? (sonos.Art(id.Value) is { } cover ? Results.File(cover.Bytes, cover.Mime) : Results.NotFound())
+        : id >= KodiMonitor.FirstArtId ? (kodi.Art(id.Value) is { } picture ? Results.File(picture.Bytes, picture.Mime) : Results.NotFound())
+        : media.Art is { } art ? Results.File(art.Bytes, art.Mime) : Results.NotFound();
+});
 
 // A Now playing or Synced lyrics widget on screen asks every few seconds: the agent reads the players every second
 // only while one does (on macOS each reading starts nowplaying-cli, #523)
@@ -2326,22 +3165,180 @@ app.MapGet("/api/art", (int? id, MediaMonitor media, KodiMonitor kodi, SonosMoni
 app.MapGet("/api/media/apps", (HttpRequest req, MediaMonitor media) =>
     req.HttpContext.Connection.LocalPort != Port ? Results.NotFound()
         : Results.Json(new { apps = media.Players().Select(p => new { key = p.Key, name = p.Name }) }));
-app.MapGet("/api/media", (HttpRequest req, MediaMonitor media, ControlDeck deck, KodiMonitor kodi, SonosMonitor sonos, ConfigStore cfg) =>
+app.MapGet("/api/media", (HttpRequest req, MediaMonitor media, ControlDeck deck, KodiMonitor kodi, SonosMonitor sonos, ConfigStore cfg, VideoMetadataService videoMeta) =>
 {
     kodi.Want();
     if (SonosMonitor.ShownOn(cfg.Get(), req.Headers["X-PhoneBox-Device"].ToString())) sonos.Want();
-    return Results.Json(new { media = deck.EffectiveMedia(media.Snapshot()) });
+    return Results.Json(new { media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
+});
+
+app.MapGet("/api/media/video-search", async (string? q, int? season, int? episode, VideoMetadataService videoMeta, CancellationToken ct) =>
+{
+    var results = await videoMeta.SearchAsync(q ?? "", season, episode, ct);
+    return Results.Json(new { ok = true, results });
+});
+
+app.MapPost("/api/media/video-select", async (VideoSelectRequest body, MediaMonitor media, ControlDeck deck, VideoMetadataService videoMeta, CancellationToken ct) =>
+{
+    var current = deck.EffectiveMedia(media.Snapshot());
+    if (current is null) return Results.BadRequest(new { error = "Nothing playing." });
+    await videoMeta.ApplySelectionAsync(current, body, ct);
+    return Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
+});
+
+app.MapPost("/api/media/video-resume", async (bool? dismiss, MediaMonitor media, ControlDeck deck, VideoMetadataService videoMeta, VideoProgressStore progress, CancellationToken ct) =>
+{
+    var shown = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot()));
+    if (shown is null || shown.ReadOnly) return Results.BadRequest(new { ok = false, error = "No active controllable video." });
+    if (dismiss == true)
+    {
+        progress.DismissCurrent(shown);
+        StateSignal.Poke();
+        return Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
+    }
+    var resumeMs = shown.Video?.ResumePosMs ?? progress.PeekResumePosMs(shown);
+    if (resumeMs is not > 0)
+        return Results.BadRequest(new { ok = false, error = "No saved resume position." });
+    progress.DismissCurrent(shown);
+    var ok = await deck.RunWithMediaFocusAsync(async _ =>
+    {
+        if (shown.CanSeek && shown.DurMs > 0)
+            return await media.Control("seek", Math.Clamp(resumeMs.Value, 0L, shown.DurMs));
+        return false;
+    }, ct);
+    StateSignal.Poke();
+    return ok
+        ? Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) })
+        : Results.BadRequest(new { ok = false, error = "Could not seek player to resume timestamp." });
+});
+
+app.MapGet("/api/media/video-history", (int? limit, VideoProgressStore progress) =>
+{
+    var items = progress.ListHistory(limit ?? 100);
+    return Results.Json(new { ok = true, items });
+});
+
+app.MapPost("/api/media/video-open", (VideoOpenRequest body, VideoProgressStore progress, VideoLauncher launcher) =>
+{
+    if (string.IsNullOrWhiteSpace(body.Key))
+        return Results.BadRequest(new { ok = false, error = "Missing video key." });
+    var entry = progress.GetByKey(body.Key);
+    if (entry is null)
+        return Results.BadRequest(new { ok = false, error = "History entry not found." });
+    var result = launcher.Open(entry, body.FromStart);
+    StateSignal.Poke();
+    return result.Ok
+        ? Results.Json(new { ok = true, target = result.Target, posMs = result.PosMs, method = result.Method })
+        : Results.BadRequest(new { ok = false, error = result.Error ?? "Could not open video." });
+});
+
+app.MapPost("/api/media/video-history/delete", (VideoHistoryDeleteRequest body, VideoProgressStore progress) =>
+{
+    if (body.All)
+    {
+        var cleared = progress.ClearHistory();
+        StateSignal.Poke();
+        return Results.Json(new { ok = true, cleared });
+    }
+    if (string.IsNullOrWhiteSpace(body.Key))
+        return Results.BadRequest(new { ok = false, error = "Missing video key." });
+    var removed = progress.Remove(body.Key);
+    StateSignal.Poke();
+    return Results.Json(new { ok = removed });
+});
+
+app.MapPost("/api/media/skip", async (int? deltaSec, MediaMonitor media, ControlDeck deck, VideoMetadataService videoMeta, CancellationToken ct) =>
+{
+    var delta = Math.Clamp(deltaSec ?? 10, -300, 300);
+    if (delta == 0) return Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
+    var outcome = await deck.RunWithMediaFocusAsync(async token =>
+    {
+        var sys = media.Snapshot();
+        var shown = deck.EffectiveMedia(sys);
+        if (shown is null || shown.ReadOnly) return (Ok: false, Media: shown);
+        if (shown.CanSeek && shown.DurMs > 0)
+        {
+            var cur = MediaTimeline.AdvancePositionMs(shown.PosMs, shown.AgeMs, shown.Playing, shown.PlaybackRate, shown.DurMs);
+            var target = Math.Clamp(cur + delta * 1000L, 0L, shown.DurMs);
+            var ok = await media.Control("seek", target);
+            if (ok) return (Ok: true, Media: deck.EffectiveMedia(media.Snapshot()));
+        }
+        // Fallback: focus the active video player and send its skip keystroke.
+        if (!deck.FocusMediaPlayer(shown)) return (Ok: false, Media: shown);
+        var forward = delta > 0;
+        var abs = Math.Abs(delta);
+        var spec = shown.App switch
+        {
+            "VLC" => abs >= 20 ? (forward ? "Alt+Right" : "Alt+Left") : (forward ? "Shift+Right" : "Shift+Left"),
+            "Chrome" or "Edge" or "Firefox" or "Zen" or "YouTube" => abs >= 10 ? (forward ? "L" : "J") : (forward ? "Right" : "Left"),
+            _ => forward ? "Right" : "Left",
+        };
+        try { KeySender.SendKeys(spec); return (Ok: true, Media: deck.EffectiveMedia(media.Snapshot())); }
+        catch { return (Ok: false, Media: shown); }
+    }, ct);
+    StateSignal.Poke();
+    return outcome.Ok
+        ? Results.Json(new { ok = true, media = videoMeta.Enrich(outcome.Media) })
+        : Results.BadRequest(new { ok = false, media = videoMeta.Enrich(outcome.Media) });
+});
+
+app.MapPost("/api/media/video-action", (string? action, MediaMonitor media, ControlDeck deck) =>
+{
+    var shown = deck.EffectiveMedia(media.Snapshot());
+    if (shown is null || shown.ReadOnly) return Results.BadRequest(new { ok = false, error = "No active controllable player." });
+    var act = (action ?? "").Trim().ToLowerInvariant();
+    var focused = deck.FocusMediaPlayer(shown);
+    if (act == "focus") return Results.Json(new { ok = focused });
+    if (!focused) return Results.BadRequest(new { ok = false, error = "Player window not found." });
+
+    string? keys = (act, shown.App) switch
+    {
+        ("fullscreen", "MPC-HC" or "MPC-BE" or "Media Player" or "Movies & TV") => "Alt+Enter",
+        ("fullscreen", _) => "F",
+        ("subtitles", "VLC" or "mpv") => "V",
+        ("subtitles", "MPC-HC" or "MPC-BE") => "S",
+        ("subtitles", "PotPlayer") => "Alt+H",
+        ("subtitles", _) => "C",
+        ("audio", "VLC") => "B",
+        ("audio", "MPC-HC" or "MPC-BE" or "PotPlayer") => "A",
+        ("audio", "mpv") => "Shift+3",
+        ("audio", _) => "B",
+        ("speeddown", "mpv" or "VLC") => "bracketleft",
+        ("speedup", "mpv" or "VLC") => "bracketright",
+        ("speedreset", "mpv") => "backspace",
+        ("speedreset", "VLC") => "equals",
+        ("speeddown", _) => "Shift+comma",
+        ("speedup", _) => "Shift+period",
+        ("speedreset", _) => "Shift+n",
+        _ => null,
+    };
+    if (keys is null) return Results.BadRequest(new { ok = false, error = "Unknown action." });
+    try
+    {
+        KeySender.SendKeys(keys);
+        return Results.Json(new { ok = true });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { ok = false, error = ex.Message });
+    }
 });
 // settings page only (not in Lan.AllowedOverLan): whether a Kodi answers at what is typed
 app.MapPost("/api/kodi/test", async (KodiConfig body, KodiMonitor kodi, CancellationToken ct) => Results.Json(await kodi.Test(body, ct)));
 app.MapPost("/api/sonos/test", async (SonosConfig body, SonosMonitor sonos, CancellationToken ct) => Results.Json(await sonos.Test(body, ct)));
-app.MapPost("/api/media/{action}", async (string action, long? ms, MediaMonitor media, ControlDeck deck, CancellationToken ct) =>
+app.MapPost("/api/media/{action}", async (string action, long? ms, MediaMonitor media, ControlDeck deck, SpotifyRemoteMonitor spotifyRemote, VideoMetadataService videoMeta, CancellationToken ct) =>
 {
     var outcome = await deck.RunWithMediaFocusAsync(async token =>
     {
         var sysSnapshot = media.Snapshot();
+        var effective = deck.EffectiveMedia(sysSnapshot);
         // the buttons act on the player that is shown, and this one takes none: not on another one behind it
-        if (deck.EffectiveMedia(sysSnapshot) is { ReadOnly: true } shown) return (Ok: false, Media: shown);
+        if (effective is { ReadOnly: true } shown) return (Ok: false, Media: shown);
+        if (effective?.SourceId == SpotifyRemoteMonitor.SourceTag)
+        {
+            var remoteOk = await spotifyRemote.ControlAsync(action, ms, token);
+            return (Ok: remoteOk, Media: deck.EffectiveMedia(media.Snapshot()));
+        }
         if (await deck.TryControlRadioMediaCoreAsync(action, sysSnapshot, token) is { } radioHandled)
             return (Ok: radioHandled, Media: deck.EffectiveMedia(media.Snapshot()));
         var starting = action is "next" or "prev" || (action == "playpause" && sysSnapshot?.Playing != true);
@@ -2350,17 +3347,17 @@ app.MapPost("/api/media/{action}", async (string action, long? ms, MediaMonitor 
         return (Ok: ok, Media: deck.EffectiveMedia(media.Snapshot()));
     }, ct);
     StateSignal.Poke();
-    return outcome.Ok ? Results.Json(new { ok = true, media = outcome.Media }) : Results.BadRequest();
+    return outcome.Ok ? Results.Json(new { ok = true, media = videoMeta.Enrich(outcome.Media) }) : Results.BadRequest();
 });
 
 // Now Playing swipes between the players that have a media session (Windows)
-app.MapPost("/api/media/select", async (int? step, MediaMonitor media, ControlDeck deck, ConfigStore cfg) =>
+app.MapPost("/api/media/select", async (int? step, MediaMonitor media, ControlDeck deck, ConfigStore cfg, VideoMetadataService videoMeta) =>
 {
     // the same opt-in as the volume row: only while an enabled Now Playing widget allows controlling the player
     if (!ControlDeck.MediaVolumeAllowed(cfg.Get())) return Results.NotFound();
     var ok = await media.Select(step ?? 1);
     if (ok) StateSignal.Poke();
-    return ok ? Results.Json(new { ok = true, media = deck.EffectiveMedia(media.Snapshot()) }) : Results.BadRequest();
+    return ok ? Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) }) : Results.BadRequest();
 });
 
 // Now Playing's volume row: the playing app's own volume in the mixer (Chrome for a YouTube video, Spotify for
@@ -2910,8 +3907,15 @@ public partial class Program
     /// <summary>GET /api/wallpaper: the wallpaper, or a saved page's own picture; 404 when there is none, 503 when there is
     /// one that can't be read now (the settings page must not take it for none: Revert would delete it).</summary>
     internal static IResult WallpaperFile(WallpaperStore wallpaper, PagePictures pagePictures, ConfigStore cfg,
-        HttpResponse res, string? v, string? page)
+        HttpResponse res, string? v, string? page, string? file = null)
     {
+        if (file is not null)
+        {
+            if (page is not null || wallpaper.ReadFolderImage(file) is not { } folder) return Results.NotFound();
+            res.Headers.CacheControl = v == folder.Id ? "private, max-age=31536000, immutable" : "no-store";
+            res.Headers.XContentTypeOptions = "nosniff";
+            return Results.File(folder.Bytes, folder.ContentType);
+        }
         if (page is not null && !cfg.Get().Pages.Any(p => p.Id == page)) return Results.NotFound();
         var found = page is null ? wallpaper.Read() : pagePictures.Read(page);
         if (found is null)
@@ -2952,6 +3956,58 @@ public partial class Program
             }
             cfg.Touch();
             return Results.Ok(new { version = cfg.VersionText });
+        }
+    }
+
+    /// <summary>POST /api/settings/wallpaper-folder: a bounded multipart snapshot of JPEG, PNG or WEBP files.</summary>
+    internal static async Task<IResult> UploadWallpaperFolderAsync(HttpRequest req, ConfigStore cfg, WallpaperStore wallpaper)
+    {
+        const string invalidFolder = "Choose a folder containing JPEG, PNG or WEBP pictures.";
+        if (cfg.VersionConflict(req.Headers["X-Config-Version"]))
+            return Results.Json(new { error = ConfigStore.Conflict }, statusCode: StatusCodes.Status409Conflict);
+        if (!MediaTypeHeaderValue.TryParse(req.ContentType, out var mediaType)
+            || !string.Equals(mediaType.MediaType, "multipart/form-data", StringComparison.OrdinalIgnoreCase))
+            return Results.BadRequest(new { error = invalidFolder });
+        var boundary = mediaType.Parameters.FirstOrDefault(p => p.Name.Equals("boundary", StringComparison.OrdinalIgnoreCase))?.Value?.Trim('"');
+        if (string.IsNullOrWhiteSpace(boundary) || boundary.Length > 128
+            || req.ContentLength > WallpaperStore.MaxFolderBytes + (long)WallpaperStore.MaxFolderImages * 16 * 1024)
+            return Results.BadRequest(new { error = invalidFolder });
+
+        var pictures = new List<byte[]>();
+        long total = 0;
+        try
+        {
+            var reader = new MultipartReader(boundary, req.Body) { BodyLengthLimit = WallpaperStore.MaxBytes + 1L };
+            MultipartSection? section;
+            while ((section = await reader.ReadNextSectionAsync(req.HttpContext.RequestAborted)) is not null)
+            {
+                if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition)
+                    || !string.Equals(disposition.DispositionType, "form-data", StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(disposition.FileName ?? disposition.FileNameStar))
+                    return Results.BadRequest(new { error = invalidFolder });
+                if (pictures.Count >= WallpaperStore.MaxFolderImages)
+                    return Results.BadRequest(new { error = $"Choose no more than {WallpaperStore.MaxFolderImages} pictures" });
+                var bytes = await WallpaperStore.ReadBounded(section.Body);
+                if (bytes is null) return Results.BadRequest(new { error = $"Each picture must be no larger than {WallpaperStore.MaxBytes / (1024 * 1024)} MB" });
+                total += bytes.Length;
+                if (total > WallpaperStore.MaxFolderBytes)
+                    return Results.BadRequest(new { error = $"The folder is larger than {WallpaperStore.MaxFolderBytes / (1024 * 1024)} MB" });
+                pictures.Add(bytes);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or FormatException)
+        {
+            return Results.BadRequest(new { error = invalidFolder });
+        }
+
+        lock (IconCommit)
+        {
+            if (cfg.VersionConflict(req.Headers["X-Config-Version"]))
+                return Results.Json(new { error = ConfigStore.Conflict }, statusCode: StatusCodes.Status409Conflict);
+            var error = wallpaper.SaveFolder(pictures);
+            if (error is not null) return Results.BadRequest(new { error });
+            cfg.Touch();
+            return Results.Ok(new { version = cfg.VersionText, images = wallpaper.FolderImages() });
         }
     }
 

@@ -196,7 +196,10 @@ public static class Lan
     public static bool AllowedOverLan(PathString path) =>
         path == "/api/controls/spotify/state" || path.StartsWithSegments("/api/controls/spotify/action")
         // Spotify library widget (#1283)
-        || path == "/api/controls/spotify/library"
+        || path == "/api/controls/spotify/library" || path.StartsWithSegments("/api/controls/spotify/panel")
+        || path.StartsWithSegments("/api/shortcuts/windows-apps")
+        || path.StartsWithSegments("/api/shortcuts/antigravity-projects")
+        || path.StartsWithSegments("/api/shortcuts/codex-projects")
         || path == "/api/controls/plex/state" || path.StartsWithSegments("/api/controls/plex/action")
         || path == "/api/controls/state" || path == "/api/controls/levels" || path == "/api/controls/listen" || path.StartsWithSegments("/api/controls/radio-logo") || path.StartsWithSegments("/api/controls/command") || path.StartsWithSegments("/api/controls/obs")
         || path.StartsWithSegments("/api/state") || path.StartsWithSegments("/api/config") || path.StartsWithSegments("/api/art")
@@ -301,7 +304,7 @@ public static class Lan
         || path.StartsWithSegments("/api/approvals")
         || path.StartsWithSegments("/api/widget") || path.StartsWithSegments("/api/games/rtss") || path.StartsWithSegments("/api/calendar") || path.StartsWithSegments("/api/feeds") || path.StartsWithSegments("/api/photos") || path == "/api/camera"
         // the same widget enlarged: the screen as video, and how many displays its button goes through
-        || path == "/api/camera/video" || path == "/api/camera/displays" || path == "/api/spectrum" || path.StartsWithSegments("/api/docker") || path.StartsWithSegments("/api/obs") || path.StartsWithSegments("/api/discord") || path == "/api/steam" || path == "/api/steam/avatar" || path == "/api/slack" || path == "/api/slack/refresh" || path.StartsWithSegments("/api/batteries") || path.StartsWithSegments("/api/clipboard") || path.StartsWithSegments("/api/ha/states") || path.StartsWithSegments("/api/ha/toggle") || path.StartsWithSegments("/api/rules/pause") || path.StartsWithSegments("/api/phone/battery") || path.StartsWithSegments("/api/stream") || path.StartsWithSegments("/api/trackpad") || path == "/api/pair/claim" || path == "/api/wake/macs" || path == "/api/bridge/clipboard" || path == "/api/bridge/stream" || path == "/api/bridge/notification" || IsWebhook(path);
+        || path == "/api/camera/video" || path == "/api/camera/displays" || path == "/api/spectrum" || path.StartsWithSegments("/api/docker") || path.StartsWithSegments("/api/obs") || path.StartsWithSegments("/api/discord") || path == "/api/steam" || path == "/api/steam/avatar" || path == "/api/slack" || path == "/api/slack/refresh" || path.StartsWithSegments("/api/batteries") || path.StartsWithSegments("/api/clipboard") || path.StartsWithSegments("/api/ha/states") || path.StartsWithSegments("/api/ha/toggle") || path.StartsWithSegments("/api/rules/pause") || path == "/api/phone/mic" || path.StartsWithSegments("/api/phone/battery") || path.StartsWithSegments("/api/speaker") || path.StartsWithSegments("/api/lyrics-studio") || path.StartsWithSegments("/api/stream") || path.StartsWithSegments("/api/trackpad") || path == "/api/pair/claim" || path == "/api/wake/macs" || path == "/api/bridge/clipboard" || path == "/api/bridge/stream" || path == "/api/bridge/notification" || IsWebhook(path);
 
     /// <summary>
     /// The one Wi-Fi path that needs no key: a phone pairing without USB trades a one-time code for it (see

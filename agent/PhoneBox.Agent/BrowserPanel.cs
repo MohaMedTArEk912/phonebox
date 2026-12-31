@@ -33,8 +33,8 @@ public static class BrowserPanel
 
     /// <summary>What <see cref="SessionPath"/> answers: the session is valid (the gate already checked), and whether it is view
     /// only, so the panel can say so when a tap is refused. The local port has no cookie and is never view only.</summary>
-    public static object SessionAnswer(BrowserSessions sessions, string? cookie, long nowMs) =>
-        new { ok = true, viewOnly = sessions.FindAccess(cookie, nowMs).ViewOnly };
+    public static object SessionAnswer(BrowserSessions sessions, string? cookie, long nowMs, bool hostPc = false) =>
+        new { ok = true, viewOnly = sessions.FindAccess(cookie, nowMs).ViewOnly, hostPc };
 
     /// <summary>The cookie's lifetime from pairing, in days (the most browsers keep a cookie). Revoke ends it sooner.</summary>
     public const int CookieDays = 400;
@@ -65,7 +65,21 @@ public static class BrowserPanel
     /// state and the live stream, the phone-safe config view, quotas, widgets' data and pictures.
     /// Plus <see cref="SessionPath"/>, which only says whether the cookie is valid.
     /// </summary>
-    public static bool AllowedForBrowser(PathString path, string method) => IsPushRead(path, method) || AllowedForBrowser(path);
+    public static bool AllowedForBrowser(PathString path, string method) =>
+        (path == MobilePower.PathName && HttpMethods.IsPost(method))
+        || (path == "/api/browser/trackpad" && (HttpMethods.IsGet(method) || HttpMethods.IsPost(method)))
+        || (path == "/api/browser/screen" && HttpMethods.IsGet(method))
+        || (path == "/api/browser/screen-ws" && HttpMethods.IsGet(method))
+        || (path == "/api/browser/lan-direct" && HttpMethods.IsGet(method))
+        || (path == "/api/browser/android-page" && HttpMethods.IsPost(method))
+        || (path == "/api/shortcuts/windows-apps" && HttpMethods.IsGet(method))
+        || ((path == "/api/shortcuts/windows-apps/open" || path == "/api/shortcuts/windows-apps/add" || path == "/api/shortcuts/windows-apps/remove") && HttpMethods.IsPost(method))
+        || (path == "/api/shortcuts/antigravity-projects" && HttpMethods.IsGet(method))
+        || ((path == "/api/shortcuts/antigravity-projects/open" || path == "/api/shortcuts/antigravity-projects/add" || path == "/api/shortcuts/antigravity-projects/remove") && HttpMethods.IsPost(method))
+        || (path == "/api/shortcuts/codex-projects" && HttpMethods.IsGet(method))
+        || ((path == "/api/shortcuts/codex-projects/open" || path == "/api/shortcuts/codex-projects/add" || path == "/api/shortcuts/codex-projects/remove") && HttpMethods.IsPost(method))
+        || IsPushRead(path, method)
+        || AllowedForBrowser(path);
 
     /// <summary>
     /// A GET (or HEAD) of the pushed values, all of them or one by key: what the panel reads to draw a Push value or a Custom
@@ -88,7 +102,7 @@ public static class BrowserPanel
             || path == "/api/opencode/chat"
             || path.StartsWithSegments("/api/camera/video") || path.StartsWithSegments("/api/camera/displays")
             || path == "/api/controls/listen" || path == "/api/pair/claim" || path == "/api/app/apk"
-            || path == "/api/wake/macs" || path.StartsWithSegments("/api/phone/battery"));
+            || path == "/api/wake/macs" || path == "/api/phone/mic" || path.StartsWithSegments("/api/phone/battery"));
     }
 
     /// <summary>The narrow write that resizes one card (<see cref="PlaceEdit"/>). Routing ignores a trailing slash,

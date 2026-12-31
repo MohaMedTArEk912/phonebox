@@ -1,5 +1,6 @@
 import { $, API, BROWSER, D, setText, degText, pcDeg, cpuModel, curPage, pages, PANEL_HEADERS, PREVIEW, LOCALE, Q_STYLE, providerLogo, agentClock, ago, api, bridge, cfg, cfgVersion, configMark, configReadSince, localWriteStored, loadConfig, noteFrameTouch, frameSwipe, online, wakeComputer, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, fmtReset, gotoPageRef, gpuMem, gpusOf, h, en, haptic, icon, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortDur, shortGpu, store, switchPc, t, tick, toast, transport, emo, labelled, rich, tp, tpv, quotaText, clockNow, wallNow, wallTime } from '../main.js';
 import { W } from '../registry.js';
+import { spotifyPanel } from './spotify-panel.js';
 import { batteryStep, batteryTime } from './battery-pace.js';
 import { bindCpuDetails } from './basic.js';
 import { canKillAnywhere, dialEl, emptyHider, every } from './helpers.js';
@@ -335,8 +336,9 @@ let haParking = null;
 const framesMove = typeof Element !== 'undefined' && typeof Element.prototype.moveBefore === 'function';
 
 W.hadash = {
-  needs: [],
+  needs: ['tick'],
   create(box, { o, page, w }) {
+    if (o.browserWidget === 'spotify-library') return spotifyPanel(box, page, w);
     if (o.transparent !== false) box.classList.add('bare-html');
     const own = httpUrl(o.address);
     // read on each check: the other addresses of a .local name may change without the page being built again
@@ -3066,11 +3068,16 @@ W.quotaring = {
 
     // On resize Auto draws again only when its layout flips (the mode is part of the signature), so the observer
     // can't feed itself; Dual only measures its names again.
+    let watchRaf = 0;
     const watch = (layoutOpt === 'auto' || layoutOpt === 'dual') && typeof ResizeObserver === 'function'
       ? new ResizeObserver(() => {
-          if (!box.isConnected) return;
-          if (layoutOpt === 'auto' && resolveMode(resolvedCount) !== lastAuto) render();
-          else if (box.classList.contains('qr-dual-mode')) fitDualNames();
+          if (watchRaf) return;
+          watchRaf = requestAnimationFrame(() => {
+            watchRaf = 0;
+            if (!box.isConnected) return;
+            if (layoutOpt === 'auto' && resolveMode(resolvedCount) !== lastAuto) render();
+            else if (box.classList.contains('qr-dual-mode')) fitDualNames();
+          });
         })
       : null;
     if (watch) watch.observe(box);
@@ -3078,7 +3085,7 @@ W.quotaring = {
     return {
       theme: paint,
       update(kind) { if (kind === 'tick' && Date.now() - last < 30_000) return; last = Date.now(); render(); },
-      destroy() { watch?.disconnect(); },
+      destroy() { if (watchRaf) { cancelAnimationFrame(watchRaf); watchRaf = 0; } watch?.disconnect(); },
     };
   },
 };

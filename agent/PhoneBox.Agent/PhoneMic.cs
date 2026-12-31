@@ -61,6 +61,38 @@ public sealed class PhoneMic : BackgroundService
     /// <summary>The adb serial of the phone being recorded (or reconnected to); null while no phone is.</summary>
     private volatile string? _captured;
     private long _liveSince, _lostAt;
+    private readonly object _wifiLock = new();
+    private volatile string? _wifiDevice;
+    private long _wifiSeen;
+    private bool WifiRecent => _wifiDevice != null && Environment.TickCount64 - Interlocked.Read(ref _wifiSeen) < 1800;
+
+    // An empty packet checks whether capture is wanted before Android opens AudioRecord.
+    internal bool WifiFrame(string device, byte[] pcm)
+    {
+        lock (_wifiLock)
+        {
+            if (!Enabled || AdbReverse.SessionEnding || _captured != null || _adb?.DeviceList.Length > 0 ||
+                (WifiRecent && _wifiDevice != device)) return false;
+            if (!WifiRecent) Buffer.Clear();
+            _wifiDevice = device;
+            Interlocked.Exchange(ref _wifiSeen, Environment.TickCount64);
+            if (Muted) { SetState("muted"); return false; }
+            if (pcm.Length > 0)
+            {
+                Buffer.Write(pcm);
+                SetState("live");
+            }
+            else SetState("connecting");
+            return true;
+        }
+    }
+
+    private void ReleaseWifi()
+    {
+        if (_wifiDevice == null) return;
+        _wifiDevice = null;
+        Buffer.Clear();
+    }
     public int Reconnects { get; private set; }
     /// <summary>How long the last reconnect took, from losing the stream to audio again (ms), or -1.</summary>
     public long LastRecoveryMs { get; private set; } = -1;
@@ -135,6 +167,7 @@ public sealed class PhoneMic : BackgroundService
     public object Snapshot() => new
     {
         enabled = _cfg.Get().PhoneMic.Enabled,
+        transport = WifiRecent ? "Wi-Fi" : _captured != null ? "USB" : null,
         level = LevelDb,
         state = _state,
         text = StateText,
@@ -180,6 +213,7 @@ public sealed class PhoneMic : BackgroundService
             if (!c.Enabled)
             {
                 // a later session after turning it back on is a first connection, not a reconnect
+                lock (_wifiLock) ReleaseWifi();
                 SetState("off"); failures = 0; refused = 0; Interlocked.Exchange(ref _lostAt, 0);
                 await Delay(1000, ct);
                 continue;
@@ -199,12 +233,19 @@ public sealed class PhoneMic : BackgroundService
             }
             if (adb is null || serial is null)
             {
-                SetState("waiting", adb is null ? "adb not found" : null);
+                lock (_wifiLock)
+                {
+                    if (!WifiRecent)
+                    {
+                        ReleaseWifi();
+                        SetState("waiting", adb is null ? "adb not found" : null);
+                    }
+                }
                 await Delay(700, ct);
                 continue;
             }
             var liveMs = -1L;
-            _captured = serial;
+            lock (_wifiLock) { ReleaseWifi(); _captured = serial; }
             try { liveMs = await RunSession(adb, serial, c, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (PhoneMicUnsupportedException ex)
@@ -325,16 +366,25 @@ public sealed class PhoneMic : BackgroundService
     {
         var source = ScrcpyAudio.EffectiveSource(c);
         SetState("connecting", _problem);
-        await EnsureServer(adb, serial, c, ct);
+        var nativeMic = (await AdbReverse.Adb(adb, $"-s {serial} shell getprop ro.build.version.sdk", ct)).Trim() == "29";
+        if (nativeMic && Muted)
+        {
+            SetState("muted");
+            while (Muted && _cfg.Get().PhoneMic.Enabled && _adb?.DeviceList.FirstOrDefault() == serial)
+                await Task.Delay(150, ct);
+            return MinLiveMs;
+        }
+        if (!nativeMic) await EnsureServer(adb, serial, c, ct);
 
         var scid = RandomNumberGenerator.GetInt32(0, int.MaxValue);
         var port = UsbLink.FreeLoopbackPort();
-        await AdbReverse.Adb(adb, $"-s {serial} forward tcp:{port} localabstract:{ScrcpyAudio.SocketName(scid)}", ct);
+        await AdbReverse.Adb(adb, $"-s {serial} forward tcp:{port} localabstract:{(nativeMic ? "phonebox.usbmic.v1" : ScrcpyAudio.SocketName(scid))}", ct);
         Process? server = null;
         var started = Environment.TickCount64;
         try
         {
-            server = StartServer(adb, serial, scid, source);
+            if (nativeMic) source = "Android 10 AudioRecord";
+            if (!nativeMic) server = StartServer(adb, serial, scid, source);
             using var socket = await Connect(port, server, ct);
             using var stream = new NetworkStream(socket, ownsSocket: false);
             var meta = new byte[ScrcpyAudio.MetaLength];
@@ -356,6 +406,7 @@ public sealed class PhoneMic : BackgroundService
             var checkedAt = Environment.TickCount64;
             while (!ct.IsCancellationRequested)
             {
+                if (nativeMic && Muted) break;
                 if (Environment.TickCount64 - checkedAt >= ConfigCheckMs)
                 {
                     checkedAt = Environment.TickCount64;
@@ -439,14 +490,14 @@ public sealed class PhoneMic : BackgroundService
     /// adb accepts a forward at once and closes it when nothing listens on the phone yet, so a connection counts only
     /// once the server's dummy byte arrives.
     /// </summary>
-    private static async Task<Socket> Connect(int port, Process server, CancellationToken ct)
+    private static async Task<Socket> Connect(int port, Process? server, CancellationToken ct)
     {
         var deadline = Environment.TickCount64 + 8000;
         var one = new byte[1];
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (server.HasExited) throw new IOException("the phone's scrcpy server exited before accepting");
+            if (server?.HasExited == true) throw new IOException("the phone's scrcpy server exited before accepting");
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
             {
@@ -457,7 +508,7 @@ public sealed class PhoneMic : BackgroundService
             }
             catch (Exception ex) when (ex is SocketException or OperationCanceledException && !ct.IsCancellationRequested) { }
             socket.Dispose();
-            if (Environment.TickCount64 > deadline) throw new IOException("the phone's scrcpy server did not answer");
+            if (Environment.TickCount64 > deadline) throw new IOException(server is null ? "Open PhoneBox on Android 10 and allow microphone access" : "the phone's scrcpy server did not answer");
             await Task.Delay(100, ct);
         }
     }

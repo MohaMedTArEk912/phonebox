@@ -376,4 +376,3 @@ export function screenPet(box, { o, page, w, opts, rawSignals }) {
   // full screen, the panel keeps it updated whichever page is current (main.js: pinned)
   return { needs, update: read, pinned: () => full.on() };
 }
-

@@ -2,10 +2,13 @@
 // they import what they need from here, so this module must not run code that needs them while it loads
 // (the start section at the end runs after every module has loaded).
 import { designGrid, gridForViewport, hasUprightLayout, landscapePlace, placeWidget, portraitLayout, uprightPlace, UPRIGHT_COLS, UPRIGHT_ROWS, widgetsOnGrid } from './grid.js';
+import { installSpeakerUi } from './speaker.js';
+import { applyLyricsStudioEvent } from './widgets/lyrics-studio.js';
 import { W, widgetDef, typeClass } from './registry.js';
 import './appearance.js';
 import { depthMotion } from './theme-depth.js';
 import { refreshAccess, startBrowserPanel } from './browser.js';
+import { createVoiceControls } from './voice-input.js';
 import { cardEditActive, cardEditCheck, cardEditRebuilt, exitCardEdit, startCardEdit } from './card-edit.js';
 import './tones.js';
 import { batteryReminder } from './battery-reminder.js';
@@ -102,7 +105,7 @@ export const $ = (id) => document.getElementById(id);
 // The native bridge (window.Android) is in every frame, sandboxed widgets included, so each call carries a key that only
 // the panel's own frames receive (MainActivity.bridgeKey). This wrapper adds it.
 const BRIDGE = ['weatherLocation', 'battery', 'buzz', 'buzzAtStrength', 'haptic', 'is24Hour', 'pcs', 'connectionSettings', 'selectPc', 'forgetPc', 'setPcLook', 'setBrightness', 'setHomeScreen', 'setCallScreen', 'setOrientation',
-  'setPinned', 'setVolumeKeys', 'graphics', 'setGraphics', 'setStandby', 'setHostLocked', 'setLanguage', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'setBluetoothMic', 'trackpad', 'trackpadDrop', 'screenVideo', 'screenVideoPlace', 'screenVideoStop', 'clipboardText', 'setClipboardText', 'postClipboard', 'canWake', 'wakePc', 'openBridge', 'openPhoneMedia', 'phoneMedia', 'phoneMediaArt', 'phoneMediaControl', 'phoneMediaPlayers', 'phoneMediaPlayerIcon', 'selectPhoneMediaPlayer', 'openPhoneMediaPlayer', 'setPhoneMediaPlayerOrder', 'phoneQueue', 'phoneQueuePlay', 'phoneAudio', 'phoneVolume', 'phoneMute', 'openGitHubPullRequest', 'openGitHubPullRequestHost', 'nextAlarm', 'openAlarms', 'setTorch',
+  'setPinned', 'setVolumeKeys', 'graphics', 'setGraphics', 'setStandby', 'setHostLocked', 'setLanguage', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'setBluetoothMic', 'trackpad', 'trackpadDrop', 'speakerSetEnabled', 'speakerIsRunning', 'speakerDeviceId', 'speakerDeviceName', 'screenVideo', 'screenVideoPlace', 'screenVideoStop', 'clipboardText', 'setClipboardText', 'postClipboard', 'canWake', 'wakePc', 'openBridge', 'openPhoneMedia', 'phoneMedia', 'phoneMediaArt', 'phoneMediaControl', 'phoneMediaPlayers', 'phoneMediaPlayerIcon', 'selectPhoneMediaPlayer', 'openPhoneMediaPlayer', 'setPhoneMediaPlayerOrder', 'phoneQueue', 'phoneQueuePlay', 'phoneAudio', 'phoneVolume', 'phoneMute', 'openGitHubPullRequest', 'openGitHubPullRequestHost', 'nextAlarm', 'openAlarms', 'setTorch',
   'phoneApps', 'appInfo', 'appBadges', 'launchApp', 'updateApp', 'postHaVoice', 'cancelHaVoice', 'postOpencodeChat', 'cancelOpencodeChat', 'speakHaVoice', 'speakNotification', 'stopHaVoice', 'systemTheme', 'pluginRecovery', 'canMinimize', 'minimizePanel', 'watchOtherPcs'];
 export const bridge = typeof Android === 'undefined' ? null : Object.fromEntries(BRIDGE.filter((m) => typeof Android[m] === 'function')
   .map((m) => [m, (...args) => Android[m](window.__phoneboxKey || '', ...args)]));
@@ -128,7 +131,7 @@ export const FALLBACK_PAGES = [{
 export const DEFAULT_CFG = {
   weather: { city: 'Tallinn', lat: 59.437, lon: 24.745, unit: 'celsius', model: '' },
   night: { enabled: true, start: '00:30', end: '07:30', brightness: 0.02 },
-  display: { showSeconds: true, computerTimeZone: false, idleReturnSec: 90, vibrate: true, confirmHighRiskSecondTap: true, finishToast: true, finishToastSec: 3, finishStyle: 'banner', finishSound: false, approvalSound: false, notifySound: false, notifySpeak: false, tapSound: false, minimizeButton: false, finishTone: 'rising', approvalTone: 'beeps', notifyTone: 'beeps', notifyWith: 'both', finishSoundVolume: 70, volumeKeys: true, vibratePageWrap: true, otherPcsAsking: false, nightWhenUnreachable: false, unreachableNightDelayMin: 5, controlsSide: 'none', pageBar: 'dots', pageBarSide: 'bottom' },
+  display: { showSeconds: true, computerTimeZone: false, idleReturnSec: 0, vibrate: true, confirmHighRiskSecondTap: true, finishToast: true, finishToastSec: 3, finishStyle: 'banner', finishSound: false, approvalSound: false, notifySound: false, notifySpeak: false, tapSound: false, minimizeButton: false, finishTone: 'rising', approvalTone: 'beeps', notifyTone: 'beeps', notifyWith: 'both', finishSoundVolume: 70, volumeKeys: true, vibratePageWrap: true, otherPcsAsking: false, nightWhenUnreachable: false, unreachableNightDelayMin: 5, controlsSide: 'none', pageBar: 'dots', pageBarSide: 'bottom' },
   opencode: { alwaysCountdownSec: 10 },
   workBuddy: { alwaysCountdownSec: 10 },
   pages: FALLBACK_PAGES,
@@ -632,6 +635,8 @@ const ICONS = {
   pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
   play: 'M6 3l14 9-14 9V3z',
   mic: 'M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8',
+  'mic-vocal': 'M11 7.601l-5.994 8.19a1 1 0 0 0 .1 1.298l.817.818a1 1 0 0 0 1.314.087L15.09 12|M16.5 21.174C15.5 20.5 14.372 20 13 20c-2.058 0-3.928 2.356-6 2-2.072-.356-2.775-3.369-1.5-4.5|M16 11a5 5 0 1 0-5-5 5 5 0 0 0 5 5z',
+  'sliders-vertical': 'M4 21v-7|M4 10V3|M12 21v-9|M12 8V3|M20 21v-5|M20 12V3|M2 14h4|M10 8h4|M18 16h4',
   'alarm-clock': 'M4 13a8 8 0 1 0 16 0a8 8 0 1 0 -16 0|M12 9v4l2 2|M5 3 2 6|m22 6-3-3|M6.38 18.7 4 21|M17.64 18.67 20 21',
   'app-window': 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z|M10 4v4|M2 8h20|M6 4v4',
   'arrow-left-right': 'M8 3 4 7l4 4|M4 7h16|m16 21 4-4-4-4|M20 17H4',
@@ -783,7 +788,7 @@ export function icon(name, cls = '') {
 /* Emoji → Lucide icon. Saved configs (shortcut icons, Home Assistant icons, widget catalog) and
    translations still hold emoji as plain text; every place that shows one goes through emo()/rich(),
    so the panel draws the same line icons everywhere and unknown characters (a custom emoji or text) stay as typed. */
-const EMOJI_ICON = { '🏠': 'house', '☀': 'sun', '🌙': 'moon', '🌤': 'cloud-sun', '⛅': 'cloud-sun', '☁': 'cloudy', '🌫': 'cloud-fog', '🌦': 'cloud-sun-rain', '🌧': 'cloud-rain', '🌨': 'cloud-snow', '❄': 'snowflake', '⛈': 'cloud-lightning', '🌡': 'thermometer', '📱': 'smartphone', '⚡': 'zap', '📹': 'video', '🎙': 'mic', '📶': 'signal', '🎛': 'sliders-horizontal', '💬': 'message-square', '🔋': 'battery', '⏭': 'skip-forward', '⏮': 'skip-back', '⏯': 'play', '🔤': 'type', '🕒': 'clock', '🎵': 'music', '📈': 'trending-up', '⏲': 'timer', '⏱': 'timer', '📊': 'chart-column', '💾': 'hard-drive', '🎮': 'gamepad-2', '✳': 'asterisk', '🤖': 'bot', '🐙': 'github', '⚙': 'settings', '🔘': 'circle-dot', '🌍': 'globe', '🌐': 'globe', '📅': 'calendar', '🍅': 'timer', '⏳': 'hourglass', '📝': 'notebook-pen', '💻': 'laptop', '📡': 'radio-tower', '📬': 'mailbox', '🕰': 'alarm-clock', '📆': 'calendar-days', '🔢': 'hash', '🫁': 'wind', '✅': 'circle-check', '🔥': 'flame', '🎯': 'target', '🔊': 'volume-2', '🌅': 'sunrise', '🍃': 'leaf', '📰': 'newspaper', '🗞': 'newspaper', '🖼': 'image', '💱': 'arrow-left-right', '🪙': 'coins', '🖥': 'monitor', '🎧': 'headphones', '🖱': 'mouse', '⌨': 'keyboard', '🖊': 'pen', '🔇': 'volume-x', '🔕': 'bell-off', '📞': 'phone', '💡': 'lightbulb', '🔌': 'plug', '🌀': 'fan', '🪟': 'app-window', '📜': 'scroll-text', '🎬': 'clapperboard', '🧑': 'user', '🧹': 'brush', '📷': 'camera', '💧': 'droplet', '🚪': 'door-open', '🏃': 'footprints', '🧍': 'person-standing', '🫧': 'cloudy', '🔒': 'lock', '📳': 'vibrate', '🔓': 'lock-open', '⚠': 'warn', '🔴': 'radio', '🕙': 'clock-10', '👀': 'eye', '❌': 'circle-x', '⏸': 'pause', '🔔': 'bell', '📧': 'mail', '🧮': 'calculator', '✂': 'scissors', '🚀': 'rocket', '🐳': 'container', '🧪': 'flask-conical', '🛠': 'wrench', '📦': 'package', '⭐': 'star', '🦊': 'cat', '📁': 'folder', '📺': 'tv', '🚿': 'shower-head', '🛋': 'sofa', '🛏': 'bed', '🍳': 'egg-fried', '☕': 'coffee', '🌱': 'sprout', '🪴': 'flower-2', '🚗': 'car', '🧺': 'washing-machine', '🖨': 'printer', '📻': 'radio', '➕': 'plus', '⬆': 'arrow-up', '◻': 'square', '👋': 'hand', '🧭': 'compass', '🗓': 'calendar-range', '🏖': 'umbrella', '🧩': 'puzzle', '🗂': 'folders', '🎚': 'sliders-vertical', '🔉': 'volume-1', '⏩': 'fast-forward', '🔀': 'shuffle', '📂': 'folder-open', '📽': 'projector', '🎶': 'music-2', '🎹': 'piano', '🎨': 'palette', '🗑': 'trash-2' };
+const EMOJI_ICON = { '🏠': 'house', '☀': 'sun', '🌙': 'moon', '🌤': 'cloud-sun', '⛅': 'cloud-sun', '☁': 'cloudy', '🌫': 'cloud-fog', '🌦': 'cloud-sun-rain', '🌧': 'cloud-rain', '🌨': 'cloud-snow', '❄': 'snowflake', '⛈': 'cloud-lightning', '🌡': 'thermometer', '📱': 'smartphone', '⚡': 'zap', '📹': 'video', '🎙': 'mic', '🎤': 'mic-vocal', '🎚': 'sliders-vertical', '📶': 'signal', '🎛': 'sliders-horizontal', '💬': 'message-square', '🔋': 'battery', '⏭': 'skip-forward', '⏮': 'skip-back', '⏯': 'play', '🔤': 'type', '🕒': 'clock', '🎵': 'music', '📈': 'trending-up', '⏲': 'timer', '⏱': 'timer', '📊': 'chart-column', '💾': 'hard-drive', '🎮': 'gamepad-2', '✳': 'asterisk', '🤖': 'bot', '🐙': 'github', '⚙': 'settings', '🔘': 'circle-dot', '🌍': 'globe', '🌐': 'globe', '📅': 'calendar', '🍅': 'timer', '⏳': 'hourglass', '📝': 'notebook-pen', '💻': 'laptop', '📡': 'radio-tower', '📬': 'mailbox', '🕰': 'alarm-clock', '📆': 'calendar-days', '🔢': 'hash', '🫁': 'wind', '✅': 'circle-check', '🔥': 'flame', '🎯': 'target', '🔊': 'volume-2', '🌅': 'sunrise', '🍃': 'leaf', '📰': 'newspaper', '🗞': 'newspaper', '🖼': 'image', '💱': 'arrow-left-right', '🪙': 'coins', '🖥': 'monitor', '🎧': 'headphones', '🖱': 'mouse', '⌨': 'keyboard', '🖊': 'pen', '🔇': 'volume-x', '🔕': 'bell-off', '📞': 'phone', '💡': 'lightbulb', '🔌': 'plug', '🌀': 'fan', '🪟': 'app-window', '📜': 'scroll-text', '🎬': 'clapperboard', '🧑': 'user', '🧹': 'brush', '📷': 'camera', '💧': 'droplet', '🚪': 'door-open', '🏃': 'footprints', '🧍': 'person-standing', '🫧': 'cloudy', '🔒': 'lock', '📳': 'vibrate', '🔓': 'lock-open', '⚠': 'warn', '🔴': 'radio', '🕙': 'clock-10', '👀': 'eye', '❌': 'circle-x', '⏸': 'pause', '🔔': 'bell', '📧': 'mail', '🧮': 'calculator', '✂': 'scissors', '🚀': 'rocket', '🐳': 'container', '🧪': 'flask-conical', '🛠': 'wrench', '📦': 'package', '⭐': 'star', '🦊': 'cat', '📁': 'folder', '📺': 'tv', '🚿': 'shower-head', '🛋': 'sofa', '🛏': 'bed', '🍳': 'egg-fried', '☕': 'coffee', '🌱': 'sprout', '🪴': 'flower-2', '🚗': 'car', '🧺': 'washing-machine', '🖨': 'printer', '📻': 'radio', '➕': 'plus', '⬆': 'arrow-up', '◻': 'square', '👋': 'hand', '🧭': 'compass', '🗓': 'calendar-range', '🏖': 'umbrella', '🧩': 'puzzle', '🗂': 'folders', '🎚': 'sliders-vertical', '🔉': 'volume-1', '⏩': 'fast-forward', '🔀': 'shuffle', '📂': 'folder-open', '📽': 'projector', '🎶': 'music-2', '🎹': 'piano', '🎨': 'palette', '🗑': 'trash-2' };
 // A mapped emoji only counts when it stands alone: not part of a longer sequence (skin tone, joined with U+200D, or a combining mark: keycap, either variation selector); a selector that is not ours to take must not be given back.
 // No lookbehind for the preceding U+200D: Safari before 16.4 (iOS 15 and older iPads) rejects it and the module
 // fails to load. rich() skips a match that follows U+200D instead, which is the same rule.
@@ -1994,6 +1999,14 @@ export function mediaFrom(prev, m) {
 // D.state.media stays the agent's own reading: the whole of D.state is handed to Custom HTML widgets, and the phone's song must
 // not reach their scripts.
 let agentMedia = null;   // what the agent said last
+export function lyricPosition(m, now = performance.now()) {
+  // Keep local seeks and play/pause, but skip the 300 ms progress-bar dead band.
+  if (!agentMedia || !m || m.phone || !sameSong(m,agentMedia) || m.hold > now ||
+      m.playHold > now || m.playing !== agentMedia.playing || now-agentAt > 5000)
+    return mediaPosMs(m, now);
+  return mediaPosMs({...agentMedia, at:agentAt}, now);
+}
+let agentAt = 0;         // when that was true (its age counted in), so it can be counted on without taking it for a new reading
 let agentTrack = null;   // smoothed agent track (retains timeline & optimistic play/seek holds)
 let phoneMedia = null;   // what the phone plays (the app's media object, with phone: true), or null
 let phoneTrack = null;   // smoothed phone track (retains timeline & optimistic play/seek holds)
@@ -2083,6 +2096,7 @@ export function resolveMedia(source = 'auto', widgetKey = '') {
 export function effectiveMedia(fromAgentState, fresh = true) {
   if (fresh) {
     agentMedia = fromAgentState || null;
+    if (agentMedia) agentAt = mediaSampleAt(agentMedia);
     agentTrack = mediaFrom(agentTrack, agentMedia);
   }
   const r = resolveMedia('auto', '');
@@ -2167,11 +2181,13 @@ window.onPhoneMedia = (json) => {
   if (!phoneTrack && !hadPhone && !shown?.phone && !wasPhone && swapOn === wasSwap) return;
   media = shown;
   emit('state');
+  window.dispatchEvent(new Event('phonebox:media'));
 };
 export const setMediaState = (m, fresh = true) => {
   if (fresh && D.state) D.state.media = m || null; // the agent's own reading, never the phone's
   media = effectiveMedia(m, fresh);
   emit('state');
+  window.dispatchEvent(new Event('phonebox:media'));
 };
 // The state frame carries the agent's last media reading; it reads the players every second only while someone asks.
 // A Now playing or Synced lyrics widget on the page on screen asks every few seconds (#523: on macOS each reading
@@ -3549,17 +3565,40 @@ function sendCustomAnswer() {
 }
 $('apCustomSend').addEventListener('click', sendCustomAnswer);
 $('apCustomText').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendCustomAnswer(); } });
+if ($('apCustom') && $('apCustomText')) {
+  const apVoice = createVoiceControls($('apCustomText'), (msg) => { if (msg) toast(msg, 'ok'); });
+  $('apCustom').insertBefore(apVoice.el, $('apCustomSend'));
+}
 
 export function handleEvent(e) {
   if (PREVIEW && (e.kind === 'goto' || e.kind === 'back' || e.kind === 'reload')) return; // the editor picks the page
   if (e.kind === 'approval' || e.kind === 'approval-done') loadApprovals();
   else if (e.kind === 'push' && e.data) applyPushChange(e.data);
+  else if (e.kind === 'lyrics-studio' && e.data) applyLyricsStudioEvent(e.data);
+  else if (e.kind === 'speaker' && e.data && bridge?.speakerSetEnabled) {
+    const targetId = e.data.id || '';
+    if (targetId === '*' || targetId === bridge.speakerDeviceId?.()) {
+      bridge.speakerSetEnabled(!!e.data.listen);
+      syncAndroidSpeakerBtn();
+    }
+  }
   else if (e.kind === 'notify' && e.data) handleNotify(e.data);
   else if (e.kind === 'goto' && e.data) {
+    if (e.data.androidOnly && BROWSER) return;
     // "next" and "prev" are relative: the panel alone knows which page it shows, so they step without a queue (#616).
     // They carry e.data.step, not e.data.page: a page id called "next" or "prev" must keep working through the queue.
-    if (e.data.step === 'next' || e.data.step === 'prev') stepPage(e.data.step);
-    else requestPage(e.data);
+    if (e.data.step === 'next' || e.data.step === 'prev') {
+      stepPage(e.data.step);
+      if (e.data.lock === 'on') setPagePaused(true, { feedback: true });
+      else if (e.data.lock === 'off') setPagePaused(false, { feedback: true });
+    } else if (e.data.page) {
+      requestPage(e.data);
+      if (e.data.lock === 'on') setTimeout(() => setPagePaused(true, { feedback: true }), 60);
+      else if (e.data.lock === 'off') setPagePaused(false, { feedback: true });
+    } else if (e.data.lock === 'on' || e.data.lock === 'off' || e.data.lock === 'toggle') {
+      if (e.data.lock === 'toggle') togglePagePaused();
+      else setPagePaused(e.data.lock === 'on', { feedback: true });
+    }
   }
   else if (e.kind === 'back' && e.data) requestBack(e.data.rule);
   // basalt and llama-swap are gated here: every ask keeps the agent asking the engine or the router for a while
@@ -3603,12 +3642,30 @@ function rememberFullscreenWebFrame() {
 // Rotation and system-bar changes resize the panel underneath the video. Rebuilding it while fullscreen
 // would destroy the iframe that owns the fullscreen surface.
 let fullscreenLayoutPending = false;
+let rotationTimer;
+function settleRotation() {
+  clearTimeout(rotationTimer);
+  rotationTimer = setTimeout(() => {
+    if (!document.fullscreenElement && !document.activeElement?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) layoutResizedPanel();
+  }, 320);
+}
+window.addEventListener('orientationchange', settleRotation);
+window.visualViewport?.addEventListener('resize', settleRotation);
 function layoutResizedPanel() {
+  if (document.body.classList.contains('pb-lyrics-fullscreen') || pager.children[curPage]?.querySelector('.w-sessions.in-detail, .lyp-editing')) {
+    fullscreenLayoutPending = true;
+    return;
+  }
   fullscreenLayoutPending = false;
   buildLayout();
   goPage(curPage, true);
   fitPageBar();
 }
+window.addEventListener('phonebox-viewer-closed', () => {
+  requestAnimationFrame(() => {
+    if (!document.fullscreenElement && fullscreenLayoutPending) layoutResizedPanel();
+  });
+});
 document.addEventListener('fullscreenchange', () => {
   rememberFullscreenWebFrame();
   if (!document.fullscreenElement && fullscreenLayoutPending) requestAnimationFrame(() => {
@@ -3826,6 +3883,8 @@ export function buildLayout() {
       const at = layout.at(w);
       if (!at) continue;
       const m = mountWidget(p, pi, w, def, at, layout.cols, (box) => grid.appendChild(box));
+      if (p.id === "home" && ["home-cpu", "home-cputemp", "home-gpu", "home-ram", "home-net"].includes(w.id))
+        m.ctx.box.classList.add("home-meter");
       if (m.ctx.appearance.style === 'glass') glass = true;
       mounted.push(m);
     }
@@ -4104,7 +4163,23 @@ async function bgLoadList(st) {
 export let pagePaused = false;
 let pausedPageId = null;
 let pagePauseBtn = null;
+let pageSpkBtn = null;
 let pageAllBtn = null;
+let androidSpeakerUi = null;
+function ensureAndroidSpeakerUi() {
+  if (androidSpeakerUi || !bridge?.speakerSetEnabled) return androidSpeakerUi;
+  androidSpeakerUi = installSpeakerUi({ api: API, headers: { 'X-PhoneBox-Panel': '1' }, isAndroid: true, bridge });
+  return androidSpeakerUi;
+}
+function syncAndroidSpeakerBtn() {
+  if (pageSpkBtn && bridge?.speakerIsRunning) {
+    const on = !!bridge.speakerIsRunning();
+    pageSpkBtn.classList.toggle('on', on);
+    pageSpkBtn.setAttribute('aria-pressed', String(on));
+  }
+  androidSpeakerUi?.paint?.();
+}
+window.onPhoneSpeakerChanged = () => syncAndroidSpeakerBtn();
 let scrubFrom = null, scrubbed = false; // { x, id, at }: a press on the dots that may turn into a slide along them
 let pageOverlayTimer = 0;
 
@@ -4121,13 +4196,15 @@ function makeSvg(cls, d, viewBox = '0 0 24 24') {
   return svg;
 }
 
-/** Shows a 2-second centered pause or play overlay when page switching is toggled. */
+/** Shows a 2-second centered lock/unlock overlay when screen lock is toggled. */
 export function showPagePauseFeedback(paused) {
   const overlay = $('pagePauseOverlay');
   if (!overlay) return;
   if (pageOverlayTimer) { clearTimeout(pageOverlayTimer); pageOverlayTimer = 0; }
   overlay.replaceChildren(h('div', 'rot-overlay-icon',
-    makeSvg('', paused ? 'M6 5h4v14H6zM14 5h4v14h-4z' : 'M8 5v14l11-7z')));
+    makeSvg('', paused
+      ? 'M17 11h-1V8a4 4 0 0 0-8 0v3H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2Zm-7-3a2 2 0 1 1 4 0v3h-4V8Z'
+      : 'M17 11h-1V8a4 4 0 0 0-7.75-1.36l1.87.72A2 2 0 0 1 14 8v3H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2Z')));
   overlay.classList.remove('show');
   void overlay.offsetWidth;
   overlay.classList.add('show');
@@ -4137,10 +4214,39 @@ export function showPagePauseFeedback(paused) {
   }, 2000);
 }
 
+let lockPeekTimer = 0;
+let lockPeekZone = null;
+function ensureLockPeekZone() {
+  if (lockPeekZone || BROWSER) return;
+  lockPeekZone = document.createElement('div');
+  lockPeekZone.id = 'lockPeekZone';
+  lockPeekZone.setAttribute('aria-hidden', 'true');
+  lockPeekZone.addEventListener('pointerdown', (e) => {
+    if (!pagePaused) return;
+    e.stopPropagation();
+    document.body.classList.add('page-locked-peek');
+    clearTimeout(lockPeekTimer);
+    lockPeekTimer = setTimeout(() => {
+      document.body.classList.remove('page-locked-peek');
+      lockPeekTimer = 0;
+    }, 4500);
+  });
+  document.body.append(lockPeekZone);
+}
+
 /** Syncs the #dots bar and .page-pause button state with `pagePaused`. */
 export function syncPagePauseUi() {
   const dots = $('dots');
   if (dots) dots.classList.toggle('paused', pagePaused);
+  if (!BROWSER) {
+    ensureLockPeekZone();
+    document.body.classList.toggle('page-locked', pagePaused);
+    if (!pagePaused) {
+      clearTimeout(lockPeekTimer);
+      lockPeekTimer = 0;
+      document.body.classList.remove('page-locked-peek');
+    }
+  }
   if (pagePauseBtn) {
     pagePauseBtn.classList.toggle('on', pagePaused);
     pagePauseBtn.setAttribute('aria-label', t('panel.pagePause'));
@@ -4196,14 +4302,28 @@ export function buildDots() {
     return;
   }
   pagePauseBtn = h('button', 'page-pause',
-    makeSvg('i-pause', 'M7 5h4v14H7zM13 5h4v14h-4z'),
-    makeSvg('i-play', 'M8 5v14l11-7z'));
+    makeSvg('i-pause', 'M17 11h-1V8a4 4 0 0 0-7.75-1.36l1.87.72A2 2 0 0 1 14 8v3H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2Z'),
+    makeSvg('i-play', 'M17 11h-1V8a4 4 0 0 0-8 0v3H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2Zm-7-3a2 2 0 1 1 4 0v3h-4V8Z'));
   pagePauseBtn.type = 'button';
   pagePauseBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (scrubbed) { scrubbed = false; return; } // the touch that opened the page bar
     togglePagePaused();
   });
+  pageSpkBtn = null;
+  if (bridge?.speakerSetEnabled) {
+    pageSpkBtn = h('button', 'page-pause page-spk',
+      makeSvg('i-spk', 'M11 5L6 9H2v6h4l5 4V5zm4.54 3.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14'));
+    pageSpkBtn.type = 'button';
+    pageSpkBtn.title = 'Phone Speakers';
+    pageSpkBtn.setAttribute('aria-label', 'Phone Speakers');
+    pageSpkBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (scrubbed) { scrubbed = false; return; }
+      ensureAndroidSpeakerUi()?.open();
+    });
+    syncAndroidSpeakerBtn();
+  }
   // each dot is a finger-sized button that goes to its page; the dot itself stays the small <i> inside
   const dot = (p, i) => {
     const b = h('button', 'dot', h('i'), p.icon ? h('span', 'dot-ic', rich(p.icon)) : null, h('span', 'dot-nm', p.title || `${i + 1}`));
@@ -4223,7 +4343,7 @@ export function buildDots() {
     openOverview();
   });
   dots.style.setProperty('--n', mainCount);
-  dots.replaceChildren(...(back ? [back] : []), ...pages.slice(0, mainCount).map(dot), pageAllBtn, pagePauseBtn);
+  dots.replaceChildren(...(back ? [back] : []), ...pages.slice(0, mainCount).map(dot), pageAllBtn, pagePauseBtn, ...(pageSpkBtn ? [pageSpkBtn] : []));
   dots.hidden = false;
   syncPagePauseUi();
   fitPageBar();
@@ -4279,6 +4399,24 @@ export function reflowPage(pi) {
     const a = area.get(m), x = swap ? m.ctx.cols - a.x - a.w : a.x;
     m.ctx.box.style.gridArea = `${a.y + 1} / ${x + 1} / span ${a.h} / span ${a.w}`;
   }
+}
+
+// The browser panel has room for a persistent page switcher beside its device controls.
+function updatePanelTitle() {
+  if (!BROWSER || location.protocol !== 'https:' || window.top !== window || !pages[curPage]) return;
+  let button = $('pbPages');
+  if (!button) {
+    button = h('button', '', icon('app-window'), h('span'), icon('chevron-down'));
+    button.id = 'pbPages';
+    button.type = 'button';
+    button.setAttribute('aria-controls', 'overview');
+    button.onclick = openOverview;
+    document.body.append(button);
+  }
+  const title = pages[curPage].title || 'PhoneBox';
+  if (button.querySelector('span').textContent === title) return;
+  button.querySelector('span').textContent = title;
+  button.setAttribute('aria-label', title + ' · All pages');
 }
 
 export function updateDots() {
@@ -4563,16 +4701,10 @@ export function requestBack(rule) {
   soon();
 }
 
-/** Seconds of no touch after which this page goes home (0 = stay). */
-const idleLimit = () => pages[curPage]?.idleSec ?? dsp().idleReturnSec ?? 90;
+/** Seconds of no touch after which this page goes home (disabled: stay on current page). */
+const idleLimit = () => 0;
 function idleDue() {
-  if (pagePaused) return false;
-  const idle = idleLimit();
-  if (!(idle > 0)) return false;
-  const maxHold = (dsp().holdMaxMin ?? 30) * 60_000;
-  const held = ruleHold && curPage === ruleHold.page && (!maxHold || Date.now() - ruleHold.at < maxHold);
-  return !held && Date.now() - Math.max(lastTouch, lastNav) > idle * 1000
-    && (curPage !== homeIndex() || !!sheet || !$('overview').hidden);
+  return false;
 }
 
 function softGo(i) {
@@ -4644,6 +4776,8 @@ function nextRequest() {
 
 /** Why a request has to wait, or '' when it may go. */
 function waitReason(req) {
+  if (pager.children[curPage]?.querySelector('.w-sessions.in-detail')) return 'after closing chat';
+  if (document.body.classList.contains('pb-lyrics-fullscreen')) return 'after closing lyrics';
   if (!$('approval').hidden) return 'after the permission prompt';
   if (req.kind === 'home') return '';
   if (pagePaused) return t('panel.pagePausedWait');
@@ -4806,6 +4940,11 @@ export function flashTitle() {
   showPageName(curPage);
 }
 
+export function isShortcutDashboard(page) {
+  const w = page?.widgets?.length === 1 ? page.widgets[0] : null;
+  return w?.type === 'shortcuts' && w.x === 0 && w.y === 0 && w.w >= 12 && w.h >= 6;
+}
+
 // Discord More is a body-level modal, so its bar's inactive page may no longer get updates.
 function closeDiscordMore() {
   const menu = document.querySelector('dialog.dcb-menu[open]');
@@ -4815,6 +4954,7 @@ function closeDiscordMore() {
 }
 
 export function onScroll() {
+  if (document.body.classList.contains('pb-lyrics-fullscreen')) return;
   ringSettle();
   const p = subOpen >= 0 ? subOpen : Math.min(mainCount - 1, pageAt(Math.round(pager.scrollLeft / pageWidth())));
   if (p === curPage) return;
@@ -4824,6 +4964,7 @@ export function onScroll() {
   closeDiscordMore();
   if (prev >= 0 && prev !== p) mirrorOpen = null; // LCD image retention counts from here
   curPage = p;
+  applyPageBar();
   // a smooth goPage() over several pages passes the ones between: they are still its move, until it lands or runs out
   const going = !!goingTo && Date.now() < goingTo.until;
   if (!going || goingTo.page === p) goingTo = null;
@@ -4889,6 +5030,14 @@ function renderAppVersion() {
 export function openOverview() {
   haptic();
   const ov = $('overview');
+  if (BROWSER && !$('pbOverviewClose')) {
+    const close = h('button', '', icon('circle-x'));
+    close.id = 'pbOverviewClose';
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Close page overview');
+    // The overview already dismisses on click, including keyboard button activation.
+    ov.querySelector('.ov-head').append(close);
+  }
   const tile = (p, i) => {
     const g = designGrid(window.innerWidth, window.innerHeight, gridOptions());
     const map = h('div', 'ov-map', p.widgets.flatMap((w) => {
@@ -4902,6 +5051,7 @@ export function openOverview() {
     map.style.gridTemplateColumns = `repeat(${g.cols}, 1fr)`;
     map.style.gridTemplateRows = `repeat(${g.rows}, 1fr)`;
     const t = h('button', 'ov-tile' + (i === curPage ? ' on' : ''), map, h('div', 'ov-name', h('b', null, `${i + 1}`), rich(` ${p.icon || ''} ${p.title}`)));
+    if (i === curPage) t.setAttribute('aria-current', 'page');
     t.addEventListener('click', (e) => { e.stopPropagation(); haptic(); closeOverview(); goPage(i, true); });
     return t;
   };
@@ -4929,6 +5079,7 @@ export function openOverview() {
   renderOverviewPcs();
   $('ovGrid').style.setProperty('--n', Math.min(4, Math.ceil(Math.sqrt(mainCount * 1.6))));
   ov.hidden = false;
+  if (BROWSER) $('ovGrid').querySelector('.on')?.scrollIntoView({ block: 'nearest' });
 }
 window.openOverview = openOverview;
 
@@ -5063,7 +5214,14 @@ function showPageBar() {
   pageBarTimer = setTimeout(close, 5000);
 }
 export function applyPageBar() {
-  const mode = pageBarMode(), side = pageBarSide(), edge = controlsSide();
+  updatePanelTitle();
+  document.body.classList.toggle("lyrics-only", !!pages[curPage]?.widgets?.some(w => w.type === "lyrics" && w.options?.wallpaperOnly));
+  const mode = pageBarMode();
+  let side = pageBarSide(), edge = controlsSide();
+  if (isShortcutDashboard(pages[curPage])) {
+    if (side === 'right') side = 'bottom';
+    if (edge === 'right') edge = '';
+  }
   const docked = mode === 'bar' && mainCount > 1;
   const shown = docked || (mode === 'auto' && pageBarOpen && curPage < mainCount); // on a sub page only Back shows, in the dots' own place
   const key = `${mode}|${side}|${docked}|${shown}|${edge}`;
@@ -5234,7 +5392,7 @@ function swipeTurnsPage(el) {
 
 /** Whether a sideways move that starts on el belongs to el (a slider, the volume bar, a list, the station carousel), not to the pager. */
 function swipeOwnedByTarget(el) {
-  return !!el.closest?.('input, textarea, select, [contenteditable], .s-list, .vb, .radio-carousel-track, .ac-dial') || !swipeTurnsPage(el);
+  return !!el.closest?.('input, textarea, select, [contenteditable], .s-list, .lyc-scroll, .vb, .radio-carousel-track, .shortcut-apps-rail, .ac-dial') || !swipeTurnsPage(el);
 }
 
 /**
@@ -5565,6 +5723,7 @@ window.addEventListener('resize', () => {
     return;
   }
   layoutResizedPanel();
+  settleRotation();
 });
 
 let lastMoveTouch = 0;
@@ -6065,37 +6224,152 @@ export function tick() {
 let wallpaperRev = null;   // the revision drawn
 let wallpaperWant = null;  // the revision being loaded
 let wallpaperRetry = 0, wallpaperWait = 0;
+let wallpaperHour = 0;
+
+function folderWallpaperIndex(hour, salt, count) {
+  let state = 2166136261;
+  for (let i = 0; i < salt.length; i++) state = Math.imul((state ^ salt.charCodeAt(i)) >>> 0, 16777619) >>> 0;
+  if (!state) state = 0x9E3779B9;
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state >>> 0;
+  };
+  const order = Array.from({ length: count }, (_, i) => i);
+  for (let i = count - 1; i > 0; i--) {
+    const j = next() % (i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order[((hour % count) + count) % count];
+}
+function isVerticalWallpaperView() {
+  return innerHeight > innerWidth || document.body.classList.contains('upright');
+}
+function activeWallpaperList() {
+  const vertical = isVerticalWallpaperView() && Array.isArray(cfg.verticalWallpaperFolder) && cfg.verticalWallpaperFolder.length > 0;
+  const raw = vertical ? cfg.verticalWallpaperFolder : cfg.wallpaperFolder;
+  const images = Array.isArray(raw) ? raw
+    .filter((image) => image && typeof image.id === 'string' && image.id.length > 0)
+    .slice().sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : [];
+  return { vertical, images };
+}
+function wallpaperSelection() {
+  const { vertical, images } = activeWallpaperList();
+  if (images.length) {
+    const hour = Math.floor(Date.now() / 3_600_000), salt = images.map((image) => image.id).join('\n');
+    const index = folderWallpaperIndex(hour, salt, images.length);
+    const image = images[index], revision = typeof image.rev === 'string' && image.rev ? image.rev : image.id;
+    return { key: `${vertical ? 'vfile' : 'file'}:${image.id}:${revision}`, revision, file: image.id, orientation: vertical ? 'vertical' : null };
+  }
+  const revision = cfg.wallpaperRev ?? null;
+  return revision == null ? null : { key: `revision:${String(revision)}`, revision, file: null, orientation: null };
+}
+function scheduleWallpaperHour() {
+  clearTimeout(wallpaperHour);
+  if (activeWallpaperList().images.length < 2) { wallpaperHour = 0; return; }
+  wallpaperHour = setTimeout(() => { wallpaperHour = 0; applyWallpaper(cfg.display?.wallpaper); }, 3_600_000 - (Date.now() % 3_600_000));
+}
 
 // The picture is loaded first and drawn only once it arrived. A load that fails (the phone started before its Wi-Fi
 // reached the computer) is tried again, later each time, instead of leaving the panel black until the picture
 // changes: the config the panel starts from is the same one, so nothing else would ask again (#1266).
-function loadWallpaper(rev) {
-  if (rev !== wallpaperWant) wallpaperWait = 0; // another picture starts from the shortest wait; a retry keeps its own
-  wallpaperWant = rev;
+// Sample only the visible crop and only on picture, crop, dim or viewport changes.
+let wallpaperImage = null, sampledView = '';
+function sendWallpaperInk(frame) {
+  if (!frame.src || !frame.closest('.w-hadash,.spotify-panel')) return;
+  const origin = new URL(frame.src, location.href).origin;
+  if (origin !== 'null') frame.contentWindow?.postMessage({
+    type: 'phonebox-wallpaper-ink', ink: document.body.dataset.wallInk || 'white'
+  }, origin);
+}
+document.addEventListener('load', event => {
+  if (event.target instanceof HTMLIFrameElement) sendWallpaperInk(event.target);
+}, true);
+function updateWallpaperInk() {
+  const el = document.getElementById('wallpaper');
+  const img = wallpaperImage;
+  const body = document.body;
+  const light = body.dataset.theme === 'white';
+  const view = [wallpaperRev, innerWidth, innerHeight, light, el?.style.cssText].join('|');
+  if (view === sampledView) return;
+  sampledView = view;
+  let ink = '', guard = 'transparent';
+  if (el && img) {
+    const prop = name => parseFloat(el.style.getPropertyValue('--wp-' + name));
+    const dim = light ? Math.max(.6, prop('dim')) : prop('dim');
+    const [cx, cy] = el.style.getPropertyValue('--wp-crop').split(' ').map(v => parseFloat(v) / 100);
+    const bleed = 2 * prop('blur');
+    const scale = prop('zoom') * Math.max((innerWidth + 2*bleed) / img.naturalWidth, (innerHeight + 2*bleed) / img.naturalHeight);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 48; canvas.height = 32;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const sw = innerWidth/scale, sh = innerHeight/scale;
+      ctx.drawImage(img, (img.naturalWidth-(innerWidth+2*bleed)/scale)*cx+bleed/scale,
+        (img.naturalHeight-(innerHeight+2*bleed)/scale)*cy+bleed/scale, sw, sh, 0, 0, 48, 32);
+      const pixels = ctx.getImageData(0, 0, 48, 32).data;
+      const linear = v => v <= .04045 ? v / 12.92 : ((v+.055)/1.055) ** 2.4;
+      const levels = [];
+      for (let i=0; i<pixels.length; i+=4) {
+        const channel = n => linear((pixels[i+n]/255 * pixels[i+3]/255)*(1-dim) + (light ? dim : 0));
+        levels.push(.2126*channel(0) + .7152*channel(1) + .0722*channel(2));
+      }
+      levels.sort((a,b) => a-b);
+      // Choose the higher contrast of black and white. Protect outlying highlights
+      // or shadows on busy images with one neutral layer behind the entire panel.
+      const darkText = levels[levels.length >> 1] > .179;
+      ink = darkText ? 'black' : 'white';
+      if (darkText && levels[0] < .175) guard = 'rgba(255,255,255,.46)';
+      if (!darkText && levels[levels.length-1] > .183) {
+        const alpha = light ? .54 : Math.max(0, 1 - .46/(1-dim));
+        guard = 'rgba(0,0,0,' + alpha + ')';
+      }
+    } catch {
+      ink = light ? 'black' : 'white';
+      if (!light) guard = 'rgba(0,0,0,.54)';
+    }
+  }
+  body.style.setProperty('--wall-guard', guard);
+  if (ink) body.dataset.wallInk = ink; else delete body.dataset.wallInk;
+  document.querySelectorAll('.w-hadash iframe').forEach(sendWallpaperInk);
+}
+window.addEventListener('resize', () => {
+  if (Array.isArray(cfg.verticalWallpaperFolder) && cfg.verticalWallpaperFolder.length) applyWallpaper(cfg.display?.wallpaper);
+  else updateWallpaperInk();
+});
+function loadWallpaper(selection) {
+  if (selection.key !== wallpaperWant) wallpaperWait = 0; // another picture starts from the shortest wait; a retry keeps its own
+  wallpaperWant = selection.key;
   clearTimeout(wallpaperRetry);
-  const url = `${API}/wallpaper?v=${encodeURIComponent(String(rev))}`;
+  const url = `${API}/wallpaper?v=${encodeURIComponent(String(selection.revision))}`
+    + (selection.orientation ? `&orientation=${encodeURIComponent(selection.orientation)}` : '')
+    + (selection.file == null ? '' : `&file=${encodeURIComponent(selection.file)}`);
   const img = new Image();
   img.onload = () => {
-    if (wallpaperWant !== rev) return;
+    if (wallpaperWant !== selection.key) return;
     wallpaperWant = null;
     wallpaperWait = 0;
     const el = document.getElementById('wallpaper');
     if (!el) return;
     el.style.backgroundImage = `url("${url}")`;
-    wallpaperRev = rev;
+    wallpaperRev = selection.key;
+    wallpaperImage = img;
+    updateWallpaperInk();
   };
   img.onerror = () => {
-    if (wallpaperWant !== rev) return;
+    if (wallpaperWant !== selection.key) return;
     wallpaperWait = Math.min(300_000, wallpaperWait ? wallpaperWait * 2 : 5_000);
-    wallpaperRetry = setTimeout(() => { if (wallpaperWant === rev) loadWallpaper(rev); }, wallpaperWait);
+    wallpaperRetry = setTimeout(() => { if (wallpaperWant === selection.key) loadWallpaper(selection); }, wallpaperWait);
   };
   img.src = url;
 }
 function applyWallpaper(w = {}) {
-  const rev = cfg.wallpaperRev ?? null;
+  const selection = wallpaperSelection();
+  const rev = selection?.key ?? null;
   let el = document.getElementById('wallpaper');
   document.body.classList.toggle('has-wallpaper', rev != null);
-  if (rev == null) { el?.remove(); wallpaperRev = wallpaperWant = null; clearTimeout(wallpaperRetry); wallpaperWait = 0; return; }
+  if (rev == null) { el?.remove(); wallpaperImage = null; updateWallpaperInk(); wallpaperRev = wallpaperWant = null; clearTimeout(wallpaperRetry); clearTimeout(wallpaperHour); wallpaperHour = wallpaperWait = 0; return; }
   if (!el) {
     el = document.createElement('div');
     el.id = 'wallpaper';
@@ -6111,9 +6385,11 @@ function applyWallpaper(w = {}) {
   el.style.setProperty('--wp-crop', `${crop.x}% ${crop.y}%`);
   el.style.setProperty('--wp-zoom', String(crop.zoom));
   if (rev === wallpaperRev) {
+    updateWallpaperInk();
     // back to the picture on screen while another was loading: that load is no longer wanted
     if (wallpaperWant != null) { wallpaperWant = null; clearTimeout(wallpaperRetry); wallpaperWait = 0; }
-  } else if (rev !== wallpaperWant) loadWallpaper(rev);
+  } else if (rev !== wallpaperWant) loadWallpaper(selection);
+  scheduleWallpaperHour();
 }
 
 // The custom font (Appearance › Font): one uploaded font file, for the widgets whose appearance font is Custom
@@ -6392,7 +6668,11 @@ export async function loadCalendar() {
 export async function loadQuotas() {
   // marked as the panel's: the agent reads Claude for what the panel shows, not because the panel asks (the settings page
   // and scripts ask unmarked)
-  try { D.quotas = await api('/quotas?panel=1'); emit('quotas'); } catch (_) {}
+  try {
+    D.quotas = await api('/quotas?panel=1');
+    D.quotasFetchFailed = false;
+  } catch (_) { D.quotasFetchFailed = true; }
+  emit('quotas');
 }
 
 let llamaSwapEpoch = 0;

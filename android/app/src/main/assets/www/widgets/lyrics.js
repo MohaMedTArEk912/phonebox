@@ -1,4 +1,9 @@
-import { API, D, api, cfg, coverGlowColours, eInk, h, haptic, icon, idle, media, mediaPosMs, mediaRate, nightOn, pulseShown, scrollBehavior, seekMedia, t } from '../main.js';
+import { parseLrc, lyricAt, addWordTimes, parsePlayerOffsets, offsetFor } from './lyric-timing.js';
+export { parseLrc, lyricAt, addWordTimes, parsePlayerOffsets, offsetFor };
+import { bratLyrics } from './brat-lyrics.js';
+export { bratCues, openLyricsView } from './brat-lyrics.js';
+import { createAndroidLyricsStudio, createPwaLyricsController } from './lyrics-studio.js';
+import { API, BROWSER, D, api, cfg, coverGlowColours, eInk, h, haptic, icon, idle, media, mediaPosMs, mediaRate, nightOn, pulseShown, scrollBehavior, seekMedia, t } from '../main.js';
 import { W } from '../registry.js';
 import { emptyHider } from './helpers.js';
 import { LOOKS, createStage, paintColours } from './lyric-styles.js';
@@ -45,30 +50,6 @@ export function stylesAllowed() {
   if (eInk || cfg?.display?.eInk === true || document.documentElement.classList.contains('safe-gfx')) return false;
   try { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return false; } catch (_) { /* no matchMedia: nothing to respect */ }
   return hasGpu();
-}
-
-/** Timed lyrics in LRC form ("[01:02.50] words") as [{ ms, text }] in time order; lines without a time are left out. */
-export function parseLrc(text) {
-  const lines = [];
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const lead = raw.match(/^\s*(?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]\s*)+/);
-    if (!lead) continue;
-    const stamps = [...lead[0].matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
-    const words = raw.slice(lead[0].length).trim();
-    // a line sung twice carries two times: "[00:10.00][01:20.00] chorus"
-    for (const m of stamps) lines.push({ ms: Math.round((+m[1] * 60 + parseFloat(m[2].replace(':', '.'))) * 1000), text: words });
-  }
-  return lines.sort((a, b) => a.ms - b.ms);
-}
-
-/** The index of the line being sung at `ms` (the last one that has started), or -1 before the first. */
-export function lyricAt(lines, ms) {
-  let lo = 0, hi = lines.length - 1, at = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (lines[mid].ms <= ms) { at = mid; lo = mid + 1; } else hi = mid - 1;
-  }
-  return at;
 }
 
 // Scripts that join, stack or carry marks above and below their letters (Arabic, Hebrew, the Indic scripts, Thai, Lao, Khmer,
@@ -211,44 +192,6 @@ export function timedWords(lines, i) {
   }) };
 }
 
-/**
- * Gives the timed lines the word times that came with them (the agent's `words`), each by its start and text. Lines alike in
- * both can't be told apart, and the agent may have left one of them out, so they are estimated.
- */
-export function addWordTimes(lines, words) {
-  if (!Array.isArray(words)) return lines;
-  // by start, then by text: a long text that many lines share is not copied for each
-  const rows = new Map();
-  const row = (ms, text) => {
-    let texts = rows.get(ms);
-    if (!texts) rows.set(ms, texts = new Map());
-    let r = texts.get(text);
-    if (!r) texts.set(text, r = { count: 0, pieces: undefined });
-    return r;
-  };
-  for (const l of lines) row(l.ms, l.text).count++;
-  for (const w of words) if (w && Array.isArray(w.pieces)) {
-    const r = row(w.at, w.pieces.map((p) => p.text).join('').trim());
-    if (!r.pieces) r.pieces = w.pieces;
-  }
-  for (const l of lines) { const r = row(l.ms, l.text); l.pieces = r.count === 1 ? r.pieces : undefined; }
-  return lines;
-}
-
-/** Per-player timing offsets from lines like "Apple Music=1000" (ms) as a Map of lower-case player name → clamped ms. */
-export function parsePlayerOffsets(list) {
-  const map = new Map();
-  for (const raw of Array.isArray(list) ? list : []) {
-    const at = String(raw).lastIndexOf('=');
-    const value = String(raw).slice(at + 1).trim();
-    const ms = Number(value);
-    // "Spotify=" (no value) is skipped, not read as 0: Number('') is 0 and would replace the general offset
-    if (at < 1 || value === '' || !Number.isFinite(ms)) continue;
-    map.set(String(raw).slice(0, at).trim().toLowerCase(), Math.max(-5000, Math.min(5000, Math.round(ms))));
-  }
-  return map;
-}
-
 /** A song's identity for lyric purposes (the agent only knows the computer's songs): app, title, artist, album, length. */
 export function lyricKeyOf(m) {
   return (m?.title && !m.phone ? [m.app, m.title, m.artist, m.album, m.durMs].join('\n') : '');
@@ -269,7 +212,7 @@ export function createLyricFetcher(wq, lookupOn) {
     // the same song already being asked: await that one answer instead of returning the loading snapshot
     if (key && key === track && loading && inflight) return inflight;
     if (key === track && (done || Date.now() < retryAt)) return snapshot(false);
-    track = key; lines = []; words = null; plain = ''; instrumental = false; done = false;
+    track = key; source = ''; lines = []; words = null; plain = ''; instrumental = false; done = false;
     if (!key) {   // no (computer) track any more: supersede a pending answer, it must not paint on the next track
       gen++; loading = false; retryAt = 0; inflight = null; status = 'idle';
       return snapshot(false);
@@ -288,6 +231,7 @@ export function createLyricFetcher(wq, lookupOn) {
       }
       status = res.status;
       instrumental = !!res.instrumental;
+      source = res.source || 'LRCLIB';
       plain = res.plain || '';
       source = res.source || null; // 'file': the user's own .lrc file (#669)
       lines = res.synced ? parseLrc(res.synced) : [];
@@ -308,10 +252,6 @@ export function createLyricFetcher(wq, lookupOn) {
 }
 
 /** The offset for the player named `app`: its own line when it has one, else the widget's general offset. */
-export function offsetFor(perPlayer, app, general) {
-  const own = perPlayer.get(String(app || '').trim().toLowerCase());
-  return own === undefined ? general : own;
-}
 
 // Synced lyrics: the words of the song playing on the computer, the line being sung lit and kept in the middle. Timed
 // lyrics follow the position; plain ones are shown as a page, and so are timed ones when the player reports no position
@@ -320,6 +260,12 @@ export function offsetFor(perPlayer, app, general) {
 W.lyrics = {
   needs: ['state', 'fast', 'media'],
   create(box, ctx) {
+    if (BROWSER) return createPwaLyricsController(box, ctx, createStandardLyrics, bratLyrics.create);
+    return createAndroidLyricsStudio(box, ctx, createStandardLyrics, bratLyrics.create);
+  },
+};
+
+function createStandardLyrics(box, ctx) {
     const { o, page, w } = ctx;
     const hideWhenEmpty = emptyHider(ctx);
     const wq = 'widget=' + encodeURIComponent(`${page.id}/${w.id}`);
@@ -331,12 +277,13 @@ W.lyrics = {
     const plainToo = o.plain !== false;
     // Lyric style: the whole song as a list (as it always was), or one line at a time, or a stack of bubbles, with the sung
     // line's words landing one by one. Only timed lyrics with a position take a style; others stay a list or a page.
-    let look = LOOKS.includes(o.style) && stylesAllowed() ? o.style : 'list';
+    const allowStudioLook = () => !eInk && cfg?.display?.eInk !== true && !document.documentElement.classList.contains('safe-gfx');
+    let look = LOOKS.includes(o.style) && (o.allowStyle === true ? allowStudioLook() : stylesAllowed()) ? o.style : 'list';
     const noCover = () => ({ id: '', url: '', colours: null, state: 'none' }); // state: wait (looking for it), ok, none
     let cover = noCover();
     let stage = null, stageAt = -2, stageN = 0, stageFill = null, sizeW = 0, sizeH = 0, tickTimer = 0, haze = null;
     let destroyed = false, lastPos = -1, seekSeenAt = null, jumped = false, frozenFill = false, posLostAt = 0, coverTimer = 0, songNow = '', songAlbum = '', songDur = 0;
-    let track = '', result = null, lines = [], words = null, rows = [], shown = -2, loading = false, retryAt = 0, timedShown = null, requestGen = 0;
+    let track = '', result = null, lines = [], rows = [], shown = -2, loading = false, retryAt = 0, timedShown = null, requestGen = 0;
     const trackKey = (m) => (m?.title && !m.phone ? [m.app, m.title, m.artist, m.album, m.durMs].join('\n') : ''); // the agent only knows the computer's songs
     // the same recording: an album or length that was not known yet is filled in later, one that is known and differs is another recording (live, studio)
     const sameRecording = (m) => {
@@ -381,7 +328,8 @@ W.lyrics = {
         if (cover.state === 'wait') { list.replaceChildren(); say(t('w.lyrics.loading')); return; }
         paintColours(box, cover.colours);
         stage = createStage(look, {
-          h, lines, center: look !== 'thread' && look !== 'scroll',
+          h, lines,
+          center: o.align ? o.align === 'center' : (look !== 'thread' && look !== 'scroll' && look !== 'typewriter'),
           scriptOf: (i) => scriptOf(lines[i]?.text),
           wordsOf: (i) => { const l = lines[i], { ws, span } = timingOf(i); return ws.map((w) => ({ t: l.ms + w.at * span, text: w.text, glue: w.glue })); },
           colours: () => cover.colours || FALLBACK_COLOURS,
@@ -390,7 +338,7 @@ W.lyrics = {
         });
         stage.setSeekable(canSeek());
         list.replaceChildren(stage.el);
-        if (look === 'scroll') {
+        if (look === 'scroll' && o.studioBg !== true) {
           // behind the words: the cover itself, dimmed and drifting slowly
           haze = h('div', 'haze', h('i'));
           if (cover.url) haze.firstChild.style.backgroundImage = `url("${cover.url}")`; else haze.firstChild.style.background = `linear-gradient(120deg, ${(cover.colours || FALLBACK_COLOURS).join(', ')})`;
@@ -496,7 +444,6 @@ W.lyrics = {
     // changes (the next word or line, or about eight times a second to breathe), never once a frame: the word's fill is a CSS animation.
     const timing = new WeakMap(); // per line: its words and how long it is sung, worked out once
     const timingOf = (i) => {
-      if (words) { addWordTimes(lines, words); words = null; } // once a song
       const l = lines[i];
       let t = timing.get(l);
       if (!t) timing.set(l, t = timedWords(lines, i) || { ws: lineWords(l.text), span: lineSpanMs(lines, i) });
@@ -593,23 +540,32 @@ W.lyrics = {
       // only the newest request counts: after A → B → A, the first request for A must not overwrite the second's answer
       const gen = ++requestGen;
       // each widget keeps to its own option, even when another one on the page has the lookup on
-      if (!mayAsk()) { loading = false; result = { status: 'off' }; lines = []; words = null; paint(); return; }
-      loading = true; result = null; lines = []; words = null; paint();
+      if (!mayAsk()) { loading = false; result = { status: 'off' }; lines = []; paint(); return; }
+      loading = true; result = null; lines = []; paint();
       const snap = await fetcher.load(media);
       if (gen !== requestGen || key !== track) return; // a newer request (or another song) is under way
       loading = false;
+      if (box.querySelector('.ly-credit')) box.querySelector('.ly-credit').textContent = snap.source || '';
       result = { status: snap.status, plain: snap.plain, instrumental: snap.instrumental, source: snap.source };
       if (snap.status === 'error' && snap.attempted) retryAt = Date.now() + 30_000;
-      lines = snap.lines;
-      words = snap.words;
+      lines = addWordTimes(snap.lines, snap.words);
       paint();
     };
     paint(); // nothing playing yet: the idle note until the first update brings a track
     let files = cfg.lyrics?.files === true;
     return {
+      gapState() {
+        if (!media || !track || loading || !result) return null;
+        if (!lines.length) return result.instrumental ? { instrumental: true } : null;
+        if (!timedShown) return null;
+        const pos = mediaPosMs(media) + offsetFor(perPlayer, media.app, offset) + (stage ? STAGE_LEAD_MS : 0);
+        const at = lyricAt(lines, pos);
+        return { pos, lines, at, line: lines[at], next: lines[at + 1]?.ms ?? media.durMs, cues: result.cues?.[at] };
+      },
       update(kind) {
         // a setting that came after the widget was built (Reduced motion, the e-ink theme, Graphics: Safe) takes the look away: the list
-        if (look !== 'list' && !stylesAllowed()) { look = 'list'; resetCover(); paint(); return; }
+        const lookOk = o.allowStyle === true ? allowStudioLook() : stylesAllowed();
+        if (look !== 'list' && !lookOk) { look = 'list'; resetCover(); paint(); return; }
         const key = trackKey(media);
         // a lyrics folder was chosen or removed in Settings: this song is asked again
         if (files !== (cfg.lyrics?.files === true)) { files = !files; fetcher.reset(); if (key && key === track) { fetchFor(key); return; } }
@@ -625,7 +581,7 @@ W.lyrics = {
           loadCover();
           // clear the previous song's lines before awaiting this song's lookup (fetchFor clears again, for its
           // retry path): while the answer is in flight nothing of the old song may be repainted at the new position
-          result = null; lines = []; words = null; loading = false;
+          result = null; lines = []; loading = false;
           // reset the fetcher on idle so the same track coming back later (e.g. after the miss window) is looked up again
           if (!key) { requestGen++; retryAt = 0; fetcher.reset(); }
           paint();
@@ -648,5 +604,4 @@ W.lyrics = {
       },
       destroy() { destroyed = true; if (tickTimer) clearTimeout(tickTimer); tickTimer = 0; document.removeEventListener('visibilitychange', onVisible); resetCover(); },
     };
-  },
-};
+}

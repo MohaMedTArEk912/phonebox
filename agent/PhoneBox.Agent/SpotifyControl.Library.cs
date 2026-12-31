@@ -40,7 +40,8 @@ public sealed partial class SpotifyControl
         }
     }
 
-    internal static bool LibraryShown(AgentConfig cfg) => cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "spotify-library");
+    internal static bool LibraryShown(AgentConfig cfg) => cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "spotify-library"
+        || (cfg.Lan.Enabled && cfg.Lan.BrowserPanel && w.Type == "hadash" && w.Str("browserWidget") == "spotify-library"));
 
     // null for a manual token (scopes unknown)
     private bool? LibraryAllowed()
@@ -53,6 +54,7 @@ public sealed partial class SpotifyControl
 
     private static JsonObject LibraryError(string message) => new() { ["connected"] = false, ["error"] = message };
     private static bool PlaylistUri(string? uri) => uri is not null && uri.StartsWith("spotify:playlist:", StringComparison.Ordinal) && PlaybackUri(uri);
+    private static bool AlbumUri(string? uri) => uri is not null && uri.StartsWith("spotify:album:", StringComparison.Ordinal) && PlaybackUri(uri);
 
     internal static JsonObject? PlaylistOf(JsonNode? playlist)
     {
@@ -61,14 +63,14 @@ public sealed partial class SpotifyControl
         return value;
     }
 
-    // view: "playlists", "liked" or "playlist" (id must be a listed playlist)
+    // view: "playlists", "albums", "liked", "playlist" or "album"
     public async Task<JsonObject> Library(string? view, string? id, int page, CancellationToken ct)
     {
         if (!LibraryShown(_config.Get())) return LibraryError(NoLibraryWidget);
-        if (view is not ("playlists" or "liked" or "playlist")) return LibraryError("Unknown Spotify library view");
-        var cap = view == "playlists" ? PlaylistPages : TrackPages;
+        if (view is not ("playlists" or "albums" or "liked" or "playlist" or "album")) return LibraryError("Unknown Spotify library view");
+        var cap = view is "playlists" or "albums" ? PlaylistPages : TrackPages;
         if (page < 0 || page >= cap) return LibraryError("No more items");
-        if (view == "playlist" ? !PlaylistShown(id) : id is not null) return LibraryError(LibraryGone);
+        if (view == "playlist" ? !PlaylistShown(id) : view == "album" ? !AlbumShown(id) : id is not null) return LibraryError(LibraryGone);
         var auth = CurrentAuth();
         var key = view + "|" + id + "|" + page;
         lock (_library)
@@ -88,13 +90,21 @@ public sealed partial class SpotifyControl
             var path = view switch
             {
                 "playlists" => "me/playlists?",
+                "albums" => "me/albums?",
                 "liked" => "me/tracks?",
+                "album" => "albums/" + id!["spotify:album:".Length..] + "/tracks?",
                 // Feb 2026 API: /items, entries under "item"
                 _ => "playlists/" + id!["spotify:playlist:".Length..] + "/items?additional_types=track,episode&",
             };
             var answer = await Request(HttpMethod.Get, path + $"limit={LibraryPageSize}&offset={page * LibraryPageSize}", null, ct);
             var items = (answer?["items"] as JsonArray ?? []).Take(LibraryPageSize)
-                .Select(i => view == "playlists" ? PlaylistOf(i) : TrackOf(i?["item"] ?? i?["track"]))
+                .Select(i => view switch
+                {
+                    "playlists" => PlaylistOf(i),
+                    "albums" => TrackOf(i?["album"]),
+                    "album" => TrackOf(i),
+                    _ => TrackOf(i?["item"] ?? i?["track"]),
+                })
                 // skip local files / unplayable
                 .Where(i => i?["id"] is JsonValue v && v.TryGetValue<string>(out var uri) && PlaybackUri(uri)).ToArray();
             uris = items.Select(i => i!["id"]!.GetValue<string>()).ToArray();
@@ -132,6 +142,14 @@ public sealed partial class SpotifyControl
         lock (_library) return _library.Any(e => e.Key.StartsWith(prefix, StringComparison.Ordinal) && Valid(e.Value, auth));
     }
 
+    private bool AlbumShown(string? id)
+    {
+        if (!AlbumUri(id)) return false;
+        if (HandedOut("albums|", id!) is not null) return true;
+        var auth = CurrentAuth(); var prefix = "album|" + id + "|";
+        lock (_library) return _library.Any(e => e.Key.StartsWith(prefix, StringComparison.Ordinal) && Valid(e.Value, auth));
+    }
+
     private LibraryEntry? HandedOut(string prefix, string uri)
     {
         var auth = CurrentAuth();
@@ -140,6 +158,19 @@ public sealed partial class SpotifyControl
     }
 
     // no context = liked song, plays with the rest of its page
+    internal static string? DesktopDevice(JsonNode? result, string hostname)
+    {
+        if (result?["devices"] is not JsonArray devices) return null;
+        foreach (var device in devices.OfType<JsonObject>())
+        {
+            if (device["type"]?.GetValue<string>() != "Computer" ||
+                device["is_restricted"]?.GetValue<bool>() == true ||
+                !string.Equals(device["name"]?.GetValue<string>(), hostname, StringComparison.OrdinalIgnoreCase)) continue;
+            if (device["id"]?.GetValue<string>() is { Length: > 0 } id) return id;
+        }
+        return null;
+    }
+
     private async Task<DeckResult?> PlayFromLibrary(string action, string? id, string? context, CancellationToken ct)
     {
         if (!LibraryShown(_config.Get())) return new(false, NoLibraryWidget);
@@ -150,13 +181,14 @@ public sealed partial class SpotifyControl
         JsonObject body;
         if (action == "play-playlist")
         {
-            if (!PlaylistShown(id)) return new(false, LibraryGone);
+            if (!PlaylistShown(id) && !AlbumShown(id)) return new(false, LibraryGone);
             body = new() { ["context_uri"] = id };
         }
         else if (context is not null)
         {
-            if (!PlaylistShown(context) || HandedOut("playlist|" + context + "|", id) is null)
-                return new(false, LibraryGone);
+            var ok = (PlaylistShown(context) && HandedOut("playlist|" + context + "|", id) is not null)
+                || (AlbumShown(context) && HandedOut("album|" + context + "|", id) is not null);
+            if (!ok) return new(false, LibraryGone);
             body = new() { ["context_uri"] = context, ["offset"] = new JsonObject { ["uri"] = id } };
         }
         else
@@ -164,7 +196,66 @@ public sealed partial class SpotifyControl
             if (HandedOut("liked|", id) is not { } page) return new(false, LibraryGone);
             body = new() { ["uris"] = new JsonArray(page.Uris[Array.IndexOf(page.Uris, id)..].Select(u => (JsonNode?)u).ToArray()) };
         }
-        await Request(HttpMethod.Put, "me/player/play" + DeviceQuery(), body, ct, (generation, auth));
+        var launched = StartDesktop();
+        var target = DeviceQuery();
+        for (var attempt = 0; ; attempt++)
+        {
+            // A newly started Connect client can be listed for several seconds before it is active.
+            if (launched || attempt > 0)
+            {
+                if (launched) await Task.Delay(1100, ct);
+                var devices = await Request(HttpMethod.Get, "me/player/devices", null, ct, (generation, auth));
+                var desktop = DesktopDevice(devices, Environment.MachineName);
+                if (desktop != null) target = "?device_id=" + Uri.EscapeDataString(desktop);
+                else if (launched && attempt < 7) continue;
+            }
+            try
+            {
+                await Request(HttpMethod.Put, "me/player/play" + target, body, ct, (generation, auth), answer: false);
+                break;
+            }
+            catch (RefusedException ex) when (_desktopPlayback && ex.Status == 404 &&
+                (launched ? attempt < 7 : attempt == 0 && target.Length == 0))
+            {
+                // Refresh the device ID before retrying.
+            }
+        }
+        return null;
+    }
+    private bool StartDesktop()
+    {
+        var launched = false;
+        if (_desktopPlayback && string.IsNullOrEmpty(DeviceQuery()))
+        {
+            var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Spotify", "Spotify.exe");
+            var players = System.Diagnostics.Process.GetProcessesByName("Spotify");
+            foreach (var player in players) player.Dispose();
+            if (players.Length == 0 && File.Exists(exe))
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true })?.Dispose();
+                    launched = true;
+                }
+                catch (System.ComponentModel.Win32Exception) { /* a different Connect player may be available */ }
+            }
+        }
+        return launched;
+    }
+
+    internal async Task<string?> PanelDevice(CancellationToken ct)
+    {
+        if (!_desktopPlayback) return null;
+        if (_config.Get().Controls.SpotifyDevice is { Length: > 0 } configured) return configured;
+        var launched = StartDesktop();
+        for (var i = 0; i < (launched ? 8 : 1); i++)
+        {
+            if (launched) await Task.Delay(1000, ct);
+            var devices = await Request(HttpMethod.Get, "me/player/devices", null, ct);
+            if (!launched && devices?["devices"] is JsonArray list &&
+                list.OfType<JsonObject>().Any(d => d["is_active"]?.GetValue<bool>() == true)) return null;
+            if (DesktopDevice(devices, Environment.MachineName) is { } id) return id;
+        }
         return null;
     }
 }

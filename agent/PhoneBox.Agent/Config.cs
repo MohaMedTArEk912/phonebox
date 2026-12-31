@@ -235,6 +235,10 @@ public sealed class AgentConfig
     public ComputerTimeConfig ComputerTime { get; set; } = new();
     /// <summary>The phone's microphone, played into a virtual audio cable (Windows; off by default).</summary>
     public PhoneMicConfig PhoneMic { get; set; } = new();
+    /// <summary>Multi-device phone speakers (Windows loopback streamed to Android + PWA clients with Left/Right/Stereo routing).</summary>
+    public SpeakerConfig Speaker { get; set; } = new();
+    /// <summary>Live Lyrics Studio appearance (mode, 3-photo moving canvas, dim, font scale, offset) synced from PWA to Android.</summary>
+    public LyricsStudioConfig LyricsStudio { get; set; } = new();
     /// <summary>The user's corrections of the shipped interface text (Settings › System › Translations), by language and
     /// key: dictionary keys as they are, catalog and panel entries as "tc:" or "tp:" and their English text. Text only
     /// (<see cref="TranslationOverrides"/>); the settings page, the panel preview and the phones show them.</summary>
@@ -287,7 +291,8 @@ public sealed class AgentConfig
         long? wallpaperRev = null, bool standbyForPhone = false, bool? bridgeExists = null,
         Func<string, long?>? pagePicture = null, Func<string, long?>? soundRev = null,
         FontInfo? customFont = null, IReadOnlyList<PluginAnnouncement>? plugins = null,
-        Func<string, (int MinW, int MinH)>? minSize = null) => new
+        Func<string, (int MinW, int MinH)>? minSize = null, IReadOnlyList<WallpaperStore.FolderImage>? wallpaperFolder = null,
+        IReadOnlyList<WallpaperStore.FolderImage>? verticalWallpaperFolder = null, bool browser = false) => new
     {
         // the plugins (#40) this phone may fetch with GET /api/plugin, and the plugin API versions this agent speaks
         plugins = (plugins ?? []).Select(p => new { p.Id, p.Rev, p.Api, p.Widgets }),
@@ -305,6 +310,8 @@ public sealed class AgentConfig
         // this device's own home page (Settings › Phones), when it has one among the pages it shows
         homePage = HomePageFor(deviceId),
         wallpaperRev = wallpaperRev?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        wallpaperFolder = wallpaperFolder is { Count: > 0 } ? wallpaperFolder : null,
+        verticalWallpaperFolder = verticalWallpaperFolder is { Count: > 0 } ? verticalWallpaperFolder : null,
         // the uploaded custom font (null without one), for the widgets whose appearance font is "custom"
         customFont = Program.PublicFont(customFont),
         soundRevs = soundRev is null ? null : new
@@ -319,7 +326,7 @@ public sealed class AgentConfig
             // the page's own picture (photo background "A picture for this page"): its revision goes in the address
             pictureRev = p.PhotoBg is { Enabled: true, Source: PhotoBgConfig.ImageSource } && pagePicture?.Invoke(p.Id) is { } pictureRev
                 ? pictureRev.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
-            widgets = (p.Widgets ?? []).Select(w => new
+            widgets = (p.Widgets ?? []).Select(widget => browser ? widget.ForBrowser() : widget).Select(w => new
             {
                 w.Id, w.Type, w.X, w.Y, w.W, w.H, w.Appearance, w.Upright, w.LandscapeHidden,
                 // the smallest size the agent accepts for this widget: the panel's resize stops there (PlaceEdit checks it again)
@@ -338,7 +345,7 @@ public sealed class AgentConfig
                 // the sub page the key opens, only while this phone has it: otherwise the key is an ordinary one
                 subPage = s.SubPage is not null && PagesFor(deviceId).Any(p => p.Id == s.SubPage && p.Enabled) ? s.SubPage : null, s.SubPageHold,
                 s.Folder, s.FolderKeepOpen,
-                cycle = s.Cmd == "builtin:cycle" && s.Cycle is { Count: > 0 }, iconRev = pic?.Rev, iconUpload = pic?.Upload == true };
+                cycle = s.Cmd == "builtin:cycle" && s.Cycle is { Count: > 0 }, iconRev = pic?.Rev, iconUpload = pic?.Upload == true, isControl = s.Toggle || s.Cmd?.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) == true || s.Steps is { Count: > 0 } };
         }),
         // names, what a rule reacts to and its action (the phone keeps a rule's page and, for the "night" action,
         // shows the night screen while the rule is active); what a rule matches on stays here. A rule with a group of
@@ -700,6 +707,8 @@ public sealed class WallpaperConfig
     public double CropY { get; set; } = 50;
     [JsonConverter(typeof(CropZoomJsonConverter))]
     public double CropZoom { get; set; } = 100;
+    /// <summary>Optional local Windows folder path synced automatically for vertical/portrait view only (stays on PC).</summary>
+    public string? VerticalFolderPath { get; set; }
 }
 
 /// <summary>
@@ -1044,6 +1053,104 @@ public sealed class LanConfig
     /// (pc.tailnet.ts.net); the detected addresses and this computer's own name are always accepted.</summary>
     public List<string> BrowserHosts { get; set; } = [];
 }
+
+public sealed class SpeakerDeviceConfig
+{
+    public string Name { get; set; } = "";
+    public string Kind { get; set; } = "pwa";
+    public string Channel { get; set; } = "stereo";
+    public int Volume { get; set; } = 100;
+    public bool Muted { get; set; }
+    public int DelayMs { get; set; }
+    public bool AutoListen { get; set; }
+}
+
+public sealed class SpeakerConfig
+{
+    public bool Enabled { get; set; } = true;
+    public Dictionary<string, SpeakerDeviceConfig> Devices { get; set; } = new(StringComparer.Ordinal);
+}
+
+public sealed class LyricsStudioConfig
+{
+    /// <summary>Legacy preset id (default | brat | wallpaper | canvas) kept synced with TextStyle + Bg.</summary>
+    public string Mode { get; set; } = "default";
+    /// <summary>Text engine: classic | focus | brat | karaoke | cinema | typewriter | sing | neon | poster | flash | vinyl | thread</summary>
+    public string TextStyle { get; set; } = "classic";
+    /// <summary>Background layer: wallpaper | black | canvas | ambient | video | mesh | gradient | spotlight</summary>
+    public string Bg { get; set; } = "wallpaper";
+    /// <summary>Primary backdrop colour (#rrggbb) for mesh / gradient / spotlight backgrounds.</summary>
+    public string BgColor1 { get; set; } = "#1f2a52";
+    /// <summary>Secondary backdrop colour (#rrggbb) for mesh / gradient / spotlight backgrounds.</summary>
+    public string BgColor2 { get; set; } = "#6a2c70";
+    /// <summary>Extra backdrop blur intensity 0-100.</summary>
+    public int BgBlur { get; set; }
+    /// <summary>Text alignment: center | left | right</summary>
+    public string Align { get; set; } = "center";
+    /// <summary>Show subtle floating track title/artist header on Android fullscreen lyrics.</summary>
+    public bool ShowHeader { get; set; } = true;
+    /// <summary>Show the song cover art beside the lyrics (split view, works in classic/basic and other modes).</summary>
+    public bool ShowSideArt { get; set; } = false;
+    /// <summary>Show live song progress bar and timestamps along the stage bottom.</summary>
+    public bool ShowProgress { get; set; } = false;
+    /// <summary>3-Photo Canvas layout: drift (floating cards) | triptych (3 side-by-side horizontal panels)</summary>
+    public string CanvasLayout { get; set; } = "drift";
+    /// <summary>Motion speed for animated backgrounds: off | slow | medium | fast</summary>
+    public string Speed { get; set; } = "medium";
+    /// <summary>Instrumental wave style: off | bars | dots | ripple | orbit | equalizer</summary>
+    public string WaveStyle { get; set; } = "bars";
+    public string WaveColor { get; set; } = "#a5ead7";
+    public string WaveSpeed { get; set; } = "medium";
+    public int WaveSize { get; set; } = 100;
+    public int Dim { get; set; } = 45;
+    public int FontScale { get; set; } = 100;
+    /// <summary>Vertical rhythm / line spacing: compact | normal | airy</summary>
+    public string LineGap { get; set; } = "normal";
+    public int OffsetMs { get; set; }
+    /// <summary>Lyric typeface: sans | serif | mono | display | hand | rounded | condensed</summary>
+    public string Font { get; set; } = "sans";
+    /// <summary>Letter case: normal | upper | lower</summary>
+    public string Case { get; set; } = "normal";
+    /// <summary>Text finish: solid | gradient | outline | pill | shadow3d</summary>
+    public string TextFx { get; set; } = "solid";
+    /// <summary>Highlight colour for the sung line (#rrggbb) or empty for default white.</summary>
+    public string Accent { get; set; } = "";
+    /// <summary>Text glow strength 0-100.</summary>
+    public int Glow { get; set; }
+    /// <summary>Screen effect: none | grain | vhs | aurora | sparkle | vignette | rain | prism | grid</summary>
+    public string Fx { get; set; } = "none";
+    /// <summary>Up to 3 custom photo URLs or data URIs for the 3-photo canvas; empty strings auto-use the playing song's cover art.</summary>
+    public List<string> Photos { get; set; } = ["", "", ""];
+}
+
+public sealed record LyricsStudioPatch(
+    string? Mode,
+    string? TextStyle,
+    string? Bg,
+    string? Align,
+    bool? ShowHeader,
+    string? Speed,
+    int? Dim,
+    int? FontScale,
+    int? OffsetMs,
+    List<string>? Photos,
+    string? WaveStyle = null,
+    string? WaveColor = null,
+    string? WaveSpeed = null,
+    int? WaveSize = null,
+    bool? ShowSideArt = null,
+    string? CanvasLayout = null,
+    string? Font = null,
+    string? Case = null,
+    string? Accent = null,
+    int? Glow = null,
+    string? Fx = null,
+    string? BgColor1 = null,
+    string? BgColor2 = null,
+    int? BgBlur = null,
+    bool? ShowProgress = null,
+    string? LineGap = null,
+    string? TextFx = null);
 
 public sealed class UpdateConfig
 {
@@ -1632,6 +1739,8 @@ public sealed class PhotoBgConfig
     /// <summary>How far the page's own picture is zoomed in, 100–400 % (100: as large as it takes to fill the page).</summary>
     [JsonConverter(typeof(CropZoomJsonConverter))]
     public double CropZoom { get; set; } = 100;
+    /// <summary>Optional local Windows folder path synced automatically for vertical/portrait view only (stays on PC).</summary>
+    public string? VerticalFolderPath { get; set; }
 }
 
 public sealed class WidgetConfig
@@ -1660,6 +1769,22 @@ public sealed class WidgetConfig
     public int? Int(string key) => Opt(key) is { ValueKind: JsonValueKind.Number } v && v.TryGetDouble(out var d) ? (int)d : null;
     public bool? Bool(string key) => Opt(key) is { } v ? v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } : null;
     public void Set(string key, object? value) => (Options ??= [])[key] = JsonSerializer.SerializeToElement(value);
+    // Local Android dashboards use adb reverse. Their optional browser equivalents
+    // use authenticated panel APIs instead of the browser device's loopback address.
+    internal WidgetConfig ForBrowser()
+    {
+        if (Type != "hadash" || Str("browserWidget") is not ("spotify-library" or "quotas" or "sessions")) return this;
+        var copy = Clone();
+        copy.Type = Str("browserWidget")!;
+        copy.Options = copy.Type switch
+        {
+            "quotas" => new() { ["rotate"] = JsonSerializer.SerializeToElement(false), ["showRemaining"] = JsonSerializer.SerializeToElement(true) },
+            "sessions" => new() { ["layout"] = JsonSerializer.SerializeToElement("list") },
+            _ => new() { ["covers"] = JsonSerializer.SerializeToElement(true), ["sharedPanel"] = JsonSerializer.SerializeToElement(true) }
+        };
+        return copy;
+    }
+
     public WidgetConfig Clone() => new() { Id = Id, Type = Type, X = X, Y = Y, W = W, H = H, Appearance = Appearance?.Clone(), Options = Options?.ToDictionary(kv => kv.Key, kv => kv.Value.Clone()), Upright = Upright?.Clone(), LandscapeHidden = LandscapeHidden };
 }
 
@@ -2681,6 +2806,36 @@ public sealed partial class ConfigStore(string path)
     /// <summary>Switches Phone mic on or off (#1780), as <see cref="SetNotifySound"/> does for its setting.</summary>
     public string? SetPhoneMic(bool? on) =>
         SetSwitch(on, PhoneMicSwitch);
+
+    public string? SetSpeaker(Action<SpeakerConfig> mutate)
+    {
+        lock (_lock)
+        {
+            RefreshLocked();
+            if (UnreadableLocked()) return "The settings file could not be read; speaker settings were not changed.";
+            if (KeepIgnoredLocked() is { } notKept) return notKept;
+            var cfg = JsonSerializer.Deserialize<AgentConfig>(JsonSerializer.Serialize(_config, WriteOpts), ReadOpts)!;
+            mutate(cfg.Speaker);
+            try { WriteLocked(cfg); }
+            catch (Exception ex) { return ex.Message; }
+            return null;
+        }
+    }
+
+    public string? SetLyricsStudio(Action<LyricsStudioConfig> mutate)
+    {
+        lock (_lock)
+        {
+            RefreshLocked();
+            if (UnreadableLocked()) return "The settings file could not be read; lyrics studio settings were not changed.";
+            if (KeepIgnoredLocked() is { } notKept) return notKept;
+            var cfg = JsonSerializer.Deserialize<AgentConfig>(JsonSerializer.Serialize(_config, WriteOpts), ReadOpts)!;
+            mutate(cfg.LyricsStudio);
+            try { WriteLocked(cfg); }
+            catch (Exception ex) { return ex.Message; }
+            return null;
+        }
+    }
 
     /// <summary>One saved setting that a key can switch without the settings page.</summary>
     private sealed record KeySwitch(string What, Func<AgentConfig, bool> Read, Action<AgentConfig, bool> Write);
