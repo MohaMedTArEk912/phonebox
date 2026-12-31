@@ -8729,6 +8729,7 @@ const TRIGGERS = {
   'session-busy': { label: 'an AI session is working', match: 'any project (or: api|docs, codex)' },
   'session-ended': { labelKey: 's.r.sn.c.session-ended', matchKey: 's.r.endedMatch' },
   'media-playing': { label: 'music or video plays', match: 'any app (or: Spotify|Music)' },
+  'video-playing': { label: 'a video is playing', match: 'any app (or: VLC|Chrome)' },
   'media-title': { labelKey: 's.r.sn.c.media-title', matchKey: 's.r.mediaTitleMatch' },
   'process-running': { label: 'an app is running', match: 'zoom|Teams|obs64' },
   'app-in-front': { label: 'an app is in front', match: 'Code|obs64|Safari' },
@@ -8771,6 +8772,7 @@ const pageId = (...ids) => ids.find((id) => cfg.pages.some((p) => p.id === id)) 
 const RULE_PRESETS = [
   ['✳️ Claude needs me → AI page', () => ({ name: 'Claude needs me', when: 'session-waiting', then: 'goto', page: pageId('ai', 'work'), whileActive: true })],
   ['🎵 Music plays → music page', () => ({ name: 'Music', when: 'media-playing', match: 'Spotify', then: 'goto', page: pageId('music', 'home'), whileActive: true })],
+  ['🎬 Video plays → video page', () => ({ name: 'Video', when: 'video-playing', then: 'goto', page: pageId('video', 'music', 'home'), whileActive: true })],
   ['🔴 On air while the mic is on', () => ({ name: 'On air', when: 'mic-in-use', then: 'notify', text: '{detail} is using the microphone', level: 'warn', whileActive: false })],
   ['📆 In a meeting → on air', () => ({ name: 'In a meeting', when: 'calendar-event', then: 'push', key: 'onair', pushValue: '{detail}', whileActive: true })],
   ['🔥 CPU busy → notification', () => ({ name: 'CPU busy', when: 'cpu-above', value: 90, then: 'notify', text: '{detail} for a while', level: 'warn', whileActive: false })],
