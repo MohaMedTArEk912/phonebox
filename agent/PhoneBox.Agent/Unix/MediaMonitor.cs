@@ -1014,8 +1014,16 @@ public sealed class MediaMonitor : BackgroundService
                     if (Art is null || Art.Mime != nextArt.Mime || !Art.Bytes.AsSpan().SequenceEqual(nextArt.Bytes)) { Art = nextArt; _artId++; }
                 }
             }
+            var macMediaType = Str("MediaType", "mediaType");
+            string? macPlaybackTypeHint = macMediaType.Contains("audio", StringComparison.OrdinalIgnoreCase)
+                || macMediaType.Contains("music", StringComparison.OrdinalIgnoreCase) ? "music"
+                : macMediaType.Contains("video", StringComparison.OrdinalIgnoreCase) ? "video"
+                : null;
             return (new MediaSnapshot(app, title, artist, album, playing,
-                _macPositionMs, durationMs, Art is null ? 0 : _artId, duration > 0, playbackRate), "");
+                _macPositionMs, durationMs, Art is null ? 0 : _artId, duration > 0, playbackRate)
+            {
+                PlaybackTypeHint = macPlaybackTypeHint,
+            }, "");
         }
         catch (JsonException) { _macPositionKey = ""; return (null, ""); }
     }

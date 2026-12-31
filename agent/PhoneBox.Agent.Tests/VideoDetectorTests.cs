@@ -59,4 +59,15 @@ public sealed class VideoDetectorTests
         Assert.Equal(expectedSeason, parsed.Season);
         Assert.Equal(expectedEpisode, parsed.Episode);
     }
+
+    [Fact]
+    public void ParsesLeadingEpisodeUnicodeDigitsAndKeepsUnhintedTaggedVlcAudioAsMusic()
+    {
+        var parsed = VideoDetector.Normalize("S٠١:E٠٢ Pilot", "Show Name", "", "VLC");
+        Assert.Equal(1, parsed.Season);
+        Assert.Equal(2, parsed.Episode);
+
+        Assert.Equal("music", VideoDetector.Classify("VLC", "vlc", "Song", "Artist", "Album", 180000, null));
+        Assert.Equal("video", VideoDetector.Classify("VLC", "vlc", "Movie", "", "", 5400000, null));
+    }
 }

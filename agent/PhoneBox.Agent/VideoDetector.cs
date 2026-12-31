@@ -75,11 +75,17 @@ public static partial class VideoDetector
         if (MusicApps.Contains(app) || IsMusicSourceId(sourceId))
             return (hasVideoExt && hasEpisode) ? "video" : "music";
 
-        // 2. Dedicated video apps (except when VLC/mpv plays a local audio file or reports explicit music playbackType).
+        // 2. Dedicated video apps (except when VLC/mpv plays a local audio file, reports explicit music playbackType,
+        // or carries tagged track metadata with no platform hint — keeping tagged audio eligible for lyrics).
         if (VideoApps.Contains(app) || IsVideoSourceId(sourceId) || notMusic)
         {
             if (hasAudioExt && !hasVideoExt && !hasEpisode) return "music";
             if (string.Equals(playbackTypeHint, "music", StringComparison.OrdinalIgnoreCase) && !hasVideoExt && !hasEpisode && !hasReleaseTags)
+                return "music";
+            if (playbackTypeHint is null && !hasVideoExt && !hasEpisode && !hasReleaseTags && !notMusic
+                && !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(album)
+                && durMs is > 0 and < 15 * 60_000
+                && IsMixedMediaPlayer(app, sourceId))
                 return "music";
             return "video";
         }
@@ -124,6 +130,14 @@ public static partial class VideoDetector
         if (string.IsNullOrWhiteSpace(id)) return false;
         return VideoSourceRx().IsMatch(id);
     }
+
+    private static bool IsMixedMediaPlayer(string app, string? sourceId) =>
+        string.Equals(app, "VLC", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(app, "mpv", StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrWhiteSpace(sourceId) && MixedMediaSourceRx().IsMatch(sourceId));
+
+    [GeneratedRegex(@"(?<![a-z0-9])(?:vlc|mpv)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MixedMediaSourceRx();
 
     private static bool IsBrowserSourceId(string? id) =>
         !string.IsNullOrWhiteSpace(id) && BrowserSourceRx().IsMatch(id);
@@ -171,8 +185,8 @@ public static partial class VideoDetector
         var altShow = PickShowFromMetadata(rawArtist, rawAlbum, app);
         if (leadingEpMatch.Success && !string.IsNullOrWhiteSpace(altShow))
         {
-            if (int.TryParse(leadingEpMatch.Groups["s"].Value, out var ls) && ls is >= 0 and <= 99) season = ls;
-            if (int.TryParse(leadingEpMatch.Groups["e"].Value, out var le) && le is >= 0 and <= 2000) episode = le;
+            if (TryParseDigits(leadingEpMatch.Groups["s"].Value, out var ls) && ls is >= 0 and <= 99) season = ls;
+            if (TryParseDigits(leadingEpMatch.Groups["e"].Value, out var le) && le is >= 0 and <= 2000) episode = le;
             episodeHint = CleanFragment(leadingEpMatch.Groups["rest"].Value);
             work = altShow;
             cutIndex = work.Length;
