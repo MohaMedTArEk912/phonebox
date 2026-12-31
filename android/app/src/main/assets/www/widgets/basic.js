@@ -399,6 +399,7 @@ W.media = {
     const wearObject = () => {
       if (!box.clientWidth) return;
       const on = (yes) => { box.classList.toggle('media-object', yes); box.classList.toggle('media-look-' + look, yes); };
+      if (box.classList.contains('is-video')) return on(false);
       on(true);
       const art = box.querySelector('.art-wrap');
       if (Math.min(art.offsetWidth, art.offsetHeight) < (look === 'cassette' ? 40 : 56)) on(false);
@@ -979,10 +980,13 @@ W.media = {
         const canOpenArt = !!(m?.phone && m.pkg) || ((source === 'phone' || sw.swapPhone) && phoneMediaPlayers().some((p) => p.selected));
         artWrap.classList.toggle('art-openable', canOpenArt);
         const isVideo = videoMode && !!(m && !m.idle && m.mediaKind === 'video' && !m.phone);
-        box.classList.toggle('is-video', isVideo);
+        if (box.classList.contains('is-video') !== isVideo) {
+          box.classList.toggle('is-video', isVideo);
+          if (object) wearObject();
+        }
         artWrap.classList.toggle('is-video-frame', isVideo);
-        videoPill.hidden = !isVideo;
-        if (videoSkips) videoSkips.hidden = !isVideo;
+        videoPill.toggleAttribute('hidden', !isVideo);
+        if (videoSkips) videoSkips.toggleAttribute('hidden', !isVideo);
         if (sourceApp !== m?.app) {
           sourceApp = m?.app;
           sourceIcon.innerHTML = sourceIcons[sourceApp] || '';

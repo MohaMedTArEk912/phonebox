@@ -106,9 +106,11 @@ public sealed class FrontTitleAndSiteRuleTests : IDisposable
     public void VideoRuleRequiresPlayingVideoFromMatchingApp(string app, string kind, bool playing, bool holds)
     {
         var engine = Engine("""{"id":"v","name":"Video","when":"video-playing","match":"vlc|chrome","then":"goto","page":"video","whileActive":true}""");
-        engine.MediaProbe = () => new MediaSnapshot(app, "Title", "", "", playing, 0, 0, 0, false) { MediaKind = kind };
+        engine.MediaProbe = () => new MediaSnapshot(app, "private-title", "private-artist", "", playing, 0, 0, 0, false) { MediaKind = kind };
         engine.Evaluate();
         Assert.Equal(holds, engine.Active().Contains("v"));
+        Assert.DoesNotContain("private-", System.Text.Json.JsonSerializer.Serialize(_push.Since(0)));
+        Assert.DoesNotContain(_log.All, l => l.Contains("private-"));
     }
 
     [Theory]
