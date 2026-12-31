@@ -5083,3 +5083,20 @@ body.controls-top #minBtn { bottom: auto; top: max(28px, calc(env(safe-area-inse
 .w-media.is-video .art-wrap.is-video-frame { aspect-ratio: 16 / 9; }
 .w-media.is-video .art-wrap.is-video-frame img { object-fit: cover; }
 .m-video-skips[hidden] { display: none; }
+.m-resume {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.m-resume[hidden] { display: none; }
+.m-resume-txt { flex: 1 1 auto; min-width: 0; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-resume-go {
+  flex: 0 0 auto; height: 28px; padding: 0 11px; border: 0; border-radius: 999px;
+  background: rgba(var(--ambient, 117, 234, 214), .24); color: rgb(var(--ambient, 117, 234, 214));
+  font: 700 12px/1 Manrope, system-ui; cursor: pointer; touch-action: manipulation;
+}
+.m-resume-x {
+  flex: 0 0 auto; width: 28px; height: 28px; border: 0; border-radius: 50%;
+  background: var(--card-hi); color: var(--muted);
+  font-size: 12px; display: grid; place-items: center; cursor: pointer; touch-action: manipulation;
+}
