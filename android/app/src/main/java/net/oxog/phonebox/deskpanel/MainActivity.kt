@@ -374,6 +374,8 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var graphicsLog: java.lang.Process? = null // the log GraphicsLoss reads, while the panel is in front
     private var standbyPowerReceiver: BroadcastReceiver? = null
     private var standbyUsbReceiver: BroadcastReceiver? = null
+    private var usbHandoffReceiver: BroadcastReceiver? = null
+    private var lastHandledUsbLink: Boolean? = null
     private var standbyScreenReceiver: BroadcastReceiver? = null
 
     /** The panel may hold the display on while it believes the computer is running, or while standby is off. */
@@ -461,6 +463,54 @@ class MainActivity : Activity(), SensorEventListener {
      * a second after boot and long before any service is up, so the panel lights on the event instead of waiting
      * for the next probe.
      */
+    private fun registerUsbHandoff() {
+        if (usbHandoffReceiver != null) return
+        val usb = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val up = intent?.getBooleanExtra("configured", false) == true ||
+                    intent?.getBooleanExtra("connected", false) == true
+                handleUsbLinkChange(up)
+            }
+        }
+        val filter = IntentFilter("android.hardware.usb.action.USB_STATE")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usb, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usb, filter)
+        }
+        usbHandoffReceiver = usb
+        standbyUsbLink = standbyReadUsbLink()
+        lastHandledUsbLink = standbyUsbLink
+    }
+
+    private fun handleUsbLinkChange(up: Boolean) {
+        if (up == lastHandledUsbLink) return
+        lastHandledUsbLink = up
+        standbyUsbLink = up
+        Log.i("PhoneBox", "USB data link -> $up")
+        if (!up) {
+            link.markUsbDisconnected()
+            if (link.route == AgentLink.Route.USB) stream.reconnectNow()
+        } else {
+            for (delayMs in longArrayOf(1500L, 4000L)) {
+                standbyHandler.postDelayed({
+                    if (destroyed || !standbyUsbLink || link.route == AgentLink.Route.USB) return@postDelayed
+                    val gen = link.currentUsbGeneration()
+                    Thread({
+                        if (!destroyed && standbyUsbLink && link.route != AgentLink.Route.USB && link.isUsbReady(gen)) {
+                            Log.i("PhoneBox", "USB tunnel ready: upgrading route from ${link.route} to USB")
+                            stream.reconnectNow()
+                        }
+                    }, "pb-usb-upgrade").apply { isDaemon = true }.start()
+                }, delayMs)
+            }
+        }
+        if (standbyMode != "off") {
+            standbyHandler.removeCallbacks(standbyTick)
+            standbyHandler.post(standbyTick)
+        }
+    }
+
     private fun standbyRegisterReceivers() {
         if (standbyPowerReceiver != null ||
             standbyUsbReceiver != null ||
@@ -479,27 +529,7 @@ class MainActivity : Activity(), SensorEventListener {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val up = intent?.getBooleanExtra("configured", false) == true ||
                     intent?.getBooleanExtra("connected", false) == true
-                if (up == standbyUsbLink) return
-                standbyUsbLink = up
-                Log.i("PhoneBox", "power standby: USB data link -> $up")
-                if (!up) {
-                    link.markUsbDisconnected()
-                    if (link.route == AgentLink.Route.USB) stream.reconnectNow()
-                } else {
-                    for (delayMs in longArrayOf(1500L, 4000L)) {
-                        standbyHandler.postDelayed({
-                            if (destroyed || !standbyUsbLink || link.route == AgentLink.Route.USB) return@postDelayed
-                            Thread({
-                                if (!destroyed && standbyUsbLink && link.route != AgentLink.Route.USB && link.isUsbReady()) {
-                                    Log.i("PhoneBox", "USB tunnel ready: upgrading route from ${link.route} to USB")
-                                    stream.reconnectNow()
-                                }
-                            }, "pb-usb-upgrade").apply { isDaemon = true }.start()
-                        }, delayMs)
-                    }
-                }
-                standbyHandler.removeCallbacks(standbyTick)
-                standbyHandler.post(standbyTick)
+                handleUsbLinkChange(up)
             }
         }
         val screen = object : BroadcastReceiver() {
@@ -738,7 +768,7 @@ class MainActivity : Activity(), SensorEventListener {
         // while the agent can't be reached, the stream asks every second at first (a restart, #2441), then less and less
         // often, up to every 30 s (#1035): each attempt costs a connection, and the panel's own poll still notices the computer coming back
         stream = AgentStream(link, retryMaxMs = PANEL_STREAM_RETRY_MAX_MS, quickRetries = PANEL_STREAM_QUICK_RETRIES,
-            shouldRotateWifi = { standbyUsbLink || standbyUsbReceiver == null }) { event, data ->
+            shouldRotateWifi = { standbyUsbLink || usbHandoffReceiver == null }) { event, data ->
             if (event == "open") panelStreamOpen = true
             else if (event == "close") panelStreamOpen = false
             markHostAnswer()   // a beat on the live stream is proof of life too
@@ -758,6 +788,8 @@ class MainActivity : Activity(), SensorEventListener {
             runOnUiThread { if (!destroyed) web.evaluateJavascript(js, null) }
         }
         speakerPlayer.restoreIfEnabled()
+        runCatching { registerUsbHandoff() }
+            .onFailure { Log.w("PhoneBox", "USB handoff receiver unavailable; keeping Wi-Fi rotation", it) }
 
         runCatching {
             val cm = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
@@ -1717,6 +1749,8 @@ class MainActivity : Activity(), SensorEventListener {
         standbyHandler.removeCallbacks(standbyTick)
         standbyPowerReceiver?.let { runCatching { unregisterReceiver(it) } }
         standbyUsbReceiver?.let { runCatching { unregisterReceiver(it) } }
+        usbHandoffReceiver?.let { runCatching { unregisterReceiver(it) } }
+        usbHandoffReceiver = null
         standbyScreenReceiver?.let { runCatching { unregisterReceiver(it) } }
         standbyProbes.shutdownNow()
         if (otherPcsWatchLazy.isInitialized()) otherPcsWatch.close()

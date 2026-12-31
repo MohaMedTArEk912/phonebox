@@ -219,7 +219,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config 
             PosKnown = timeline.PositionKnown,
             SampledAt = sampledAt, SourceId = s.SourceAppUserModelId,
             MediaKind = mediaKind,
-            NotMusic = mediaKind == "video",
+            NotMusic = mediaKind == "video" && VideoDetector.IsConfirmedVideo(title, playbackType),
             PlaybackTypeHint = playbackType,
             Subtitle = subtitle,
             Players = players.Count, PlayerIndex = Math.Max(0, players.FindIndex(x => x.SourceAppUserModelId == s.SourceAppUserModelId)),
@@ -242,9 +242,11 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config 
                 catch (Exception ex) { log.LogDebug("video auto-seek: {Msg}", ex.Message); }
             }
         }
-        else if (config is not null && VideoProgressStore.HistoryAllowed(config.Get()))
+        else
         {
-            progress?.Observe(nextSnap);
+            sourceResolver?.EndSession();
+            if (config is not null && VideoProgressStore.HistoryAllowed(config.Get()))
+                progress?.Observe(nextSnap);
         }
         _snap = nextSnap;
     }

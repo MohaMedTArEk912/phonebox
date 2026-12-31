@@ -424,26 +424,39 @@ function videoLayer(parent, before, caption) {
       if (s.hasAttribute('src')) { s.removeAttribute('src'); s.load(); }
     }
   }
+  function playSide(s) {
+    if (disposed || !enabled || !triptych || failed || !s.hasAttribute('src')) return;
+    const rate = speed === 'slow' ? 0.65 : speed === 'fast' ? 1.35 : 1;
+    if (s.playbackRate !== rate) s.playbackRate = rate;
+    if (s.readyState >= 2) s.classList.add('ready');
+    if (!visible || document.hidden || !media?.playing) {
+      s.pause();
+      return;
+    }
+    try {
+      if (Number.isFinite(video.currentTime) && Math.abs((s.currentTime || 0) - video.currentTime) > 0.35) {
+        s.currentTime = video.currentTime;
+      }
+    } catch (_) {}
+    if (s.paused) s.play().catch(() => {});
+  }
+  for (const s of sides) {
+    s.onloadeddata = () => playSide(s);
+    s.oncanplay = () => playSide(s);
+  }
   function syncSides() {
     const url = video.getAttribute('src');
     if (!enabled || !triptych || failed || !url || !video.classList.contains('ready')) {
       clearSides();
       return;
     }
-    const rate = speed === 'slow' ? 0.65 : speed === 'fast' ? 1.35 : 1;
     for (const s of sides) {
       if (s.getAttribute('src') !== url) {
+        s.classList.remove('ready');
         s.src = url;
         s.load();
       }
-      if (s.playbackRate !== rate) s.playbackRate = rate;
-      s.classList.add('ready');
-      if (!visible || document.hidden || !media?.playing) {
-        s.pause();
-      } else if (s.paused) {
-        try { if (Number.isFinite(video.currentTime)) s.currentTime = video.currentTime; } catch (_) {}
-        s.play().catch(() => {});
-      }
+      playSide(s);
     }
   }
   function reset() {
@@ -576,6 +589,7 @@ function videoLayer(parent, before, caption) {
       observer.disconnect();
       document.removeEventListener('visibilitychange', sync);
       video.onerror = video.onplaying = video.onloadeddata = video.oncanplay = null;
+      for (const s of sides) s.onloadeddata = s.oncanplay = null;
       reset();
     },
   };

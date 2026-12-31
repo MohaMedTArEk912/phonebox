@@ -3191,22 +3191,27 @@ app.MapPost("/api/media/video-resume", async (bool? dismiss, MediaMonitor media,
 {
     var shown = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot()));
     if (shown is null || shown.ReadOnly) return Results.BadRequest(new { ok = false, error = "No active controllable video." });
+    var initialSessionId = VideoProgressStore.SessionIdOf(shown);
     if (dismiss == true)
     {
         progress.DismissCurrent(shown);
         StateSignal.Poke();
         return Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) });
     }
-    var resumeMs = shown.Video?.ResumePosMs ?? progress.PeekResumePosMs(shown);
-    if (resumeMs is not > 0)
+    if ((shown.Video?.ResumePosMs ?? progress.PeekResumePosMs(shown)) is not > 0)
         return Results.BadRequest(new { ok = false, error = "No saved resume position." });
     var ok = await deck.RunWithMediaFocusAsync(async _ =>
     {
-        if (shown.CanSeek && shown.DurMs > 0)
-            return await media.Control("seek", Math.Clamp(resumeMs.Value, 0L, shown.DurMs));
-        return false;
+        var cur = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot()));
+        if (cur is null || cur.ReadOnly || VideoProgressStore.SessionIdOf(cur) != initialSessionId)
+            return false;
+        var curResumeMs = cur.Video?.ResumePosMs ?? progress.PeekResumePosMs(cur);
+        if (curResumeMs is not > 0 || !cur.CanSeek || cur.DurMs <= 0)
+            return false;
+        var seeked = await media.Control("seek", Math.Clamp(curResumeMs.Value, 0L, cur.DurMs));
+        if (seeked) progress.DismissCurrent(cur);
+        return seeked;
     }, ct);
-    if (ok) progress.DismissCurrent(shown);
     StateSignal.Poke();
     return ok
         ? Results.Json(new { ok = true, media = videoMeta.Enrich(deck.EffectiveMedia(media.Snapshot())) })
@@ -3238,15 +3243,19 @@ app.MapPost("/api/media/video-history/delete", (VideoHistoryDeleteRequest body, 
 {
     if (body.All)
     {
-        var cleared = progress.ClearHistory();
+        var (cleared, saved) = progress.ClearHistoryWithStatus();
         StateSignal.Poke();
-        return Results.Json(new { ok = true, cleared });
+        return saved
+            ? Results.Json(new { ok = true, cleared })
+            : Results.Json(new { ok = false, error = "Could not save video history." }, statusCode: 500);
     }
     if (string.IsNullOrWhiteSpace(body.Key))
         return Results.BadRequest(new { ok = false, error = "Missing video key." });
-    var removed = progress.Remove(body.Key);
+    var (removed, entrySaved) = progress.RemoveEntry(body.Key);
     StateSignal.Poke();
-    return Results.Json(new { ok = removed });
+    return entrySaved
+        ? Results.Json(new { ok = removed })
+        : Results.Json(new { ok = false, error = "Could not save video history." }, statusCode: 500);
 });
 
 app.MapPost("/api/media/skip", async (int? deltaSec, ConfigStore cfg, MediaMonitor media, ControlDeck deck, VideoMetadataService videoMeta, CancellationToken ct) =>
