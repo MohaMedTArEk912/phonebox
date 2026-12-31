@@ -234,7 +234,7 @@
       // iconRev / iconUpload: the agent sets them when a shortcut has a picture (and when the user uploaded it). The demo
       // has no uploads and serves no /agent/api/shortcuts/icon, so a config that sets them also needs that image mocked
       // (see button-cover.spec.js); without one the key keeps its emoji.
-      shortcuts: (c.shortcuts || []).map(({ id, label, icon, color, toggle, cmd, longPress, subPage, subPageHold, folder, folderKeepOpen, cycle, iconRev, iconUpload, iconSize, iconStyle }) => ({ id, label, icon, color, iconStyle: typeof iconStyle === 'string' && iconStyle.trim().toLowerCase() === 'tile' ? 'tile' : undefined, iconSize: typeof iconSize === 'string' && ['m', 'l', 'max'].includes(iconSize.trim().toLowerCase()) ? iconSize.trim().toLowerCase() : undefined, toggle: !!toggle || cmd === 'builtin:mute', cycle: cmd === 'builtin:cycle' && (cycle || []).length > 0, subPage: (c.pages || []).some((p) => p.id === subPage && p.enabled !== false) ? subPage : undefined, subPageHold: !!subPageHold,
+      shortcuts: (c.shortcuts || []).map(({ id, label, icon, color, toggle, cmd, longPress, subPage, subPageHold, hideLabel, holdToActivate, folder, folderKeepOpen, cycle, iconRev, iconUpload, iconSize, iconStyle }) => ({ id, label, icon, color, hideLabel: hideLabel === true, holdToActivate: holdToActivate === true, iconStyle: typeof iconStyle === 'string' && iconStyle.trim().toLowerCase() === 'tile' ? 'tile' : undefined, iconSize: typeof iconSize === 'string' && ['m', 'l', 'max'].includes(iconSize.trim().toLowerCase()) ? iconSize.trim().toLowerCase() : undefined, toggle: !!toggle || cmd === 'builtin:mute', cycle: cmd === 'builtin:cycle' && (cycle || []).length > 0, subPage: (c.pages || []).some((p) => p.id === subPage && p.enabled !== false) ? subPage : undefined, subPageHold: !!subPageHold,
         folder: Array.isArray(folder) ? [...new Set(folder.map((x) => String(x).trim()))].filter((x) => (c.shortcuts || []).some((s) => s.id === x && !Array.isArray(s.folder))).slice(0, 60) : undefined, folderKeepOpen: !!folderKeepOpen, hold: !!longPress && longPress !== id && (c.shortcuts || []).some((x) => x.id === longPress), iconRev: iconRev ?? null, iconUpload: iconUpload === true })),
       rules: (c.rules || []).map(({ id, name, enabled, when }) => ({ id, name, enabled: enabled !== false, when })),
       // like AgentConfig.ToPublic: each camera's rate, and whether it is this computer's screen or desktop; never its name or address
@@ -798,11 +798,14 @@
     const shownMedia = deck.media.map((p) => ({ ...p, counts: counts(p) }));
     return { ...deck, media: shownMedia, platform, audio: shownAudio, canRouteApplications, allowListening: !!controls.allowListening, allowPower: !!controls.allowPower,
       // ControlDeck.Describe / DescribeShortcut: ids, labels and kinds only
-      actions: (controls.actions || []).filter((a) => a.enabled !== false).map((a) => ({ id: a.id, name: a.label, kind: a.kind, state: actionState[a.id] ?? (/^(app|project|shortcut|focus)$/.test(a.kind) ? (c.shortcuts.some((x) => x.id === a.target) ? 'Ready' : 'Shortcut is missing') : null),
-        available: !/^(app|project|shortcut|focus)$/.test(a.kind) || c.shortcuts.some((x) => x.id === a.target) })),
-      shortcuts: (c.shortcuts || []).map((x) => ({ id: x.id, name: x.label, kind: { 'builtin:keys': 'keys', 'builtin:text': 'text', 'builtin:macro': 'macro' }[x.cmd] || (String(x.cmd).startsWith('builtin:') ? 'shortcut' : 'app'), state: null, available: true })),
+      actions: (controls.actions || []).filter((a) => a.enabled !== false).map((a) => ({ id: a.id, name: a.label, kind: a.kind, state: actionState[a.kind === 'dnd' ? 'dnd' : a.id] ?? (a.kind === 'dnd' ? 'Off' : /^(app|project|shortcut|focus)$/.test(a.kind) ? (c.shortcuts.some((x) => x.id === a.target) ? 'Ready' : 'Shortcut is missing') : null),
+        available: !/^(app|project|shortcut|focus)$/.test(a.kind) || c.shortcuts.some((x) => x.id === a.target),
+        holdToActivate: /^(app|project|shortcut|focus|macro|snippet|meeting|discord)$/.test(a.kind) && c.shortcuts.some((x) => x.id === a.target && x.holdToActivate === true) || undefined })),
+      shortcuts: (c.shortcuts || []).map((x) => ({ id: x.id, name: x.label, kind: { 'builtin:keys': 'keys', 'builtin:text': 'text', 'builtin:macro': 'macro' }[x.cmd] || (String(x.cmd).startsWith('builtin:') ? 'shortcut' : 'app'), state: null, available: true, holdToActivate: x.holdToActivate === true || undefined })),
       profiles: (controls.profiles || []).map((x) => ({ id: x.id, name: x.label, kind: 'profile', state: null, available: true })),
       micsToUnmute: portable ? 0 : deckDevices().filter((d) => d.direction === 'input' && deckReopen.has(d.id)).length,
+      micsClosed: portable ? 0 : deckDevices().filter((d) => d.direction === 'input' && d.muted && deckReopen.has(d.id)).length,
+      outputsToUnmute: portable ? 0 : deckDevices().filter((d) => d.direction === 'output' && d.muted && deckOutputsReopen.has(d.id)).length,
       equalizer: equalizerState() };
   }
   const deckLeases = new Map();
@@ -812,6 +815,8 @@
   // ControlDeck._micsToReopen (#645): the microphones panic or "Mics off" closed while they were open; a held
   // push-to-talk key's own opening does not count, like MicrophoneLeases.AbandonAll's originals
   const deckReopen = new Set();
+  // ControlDeck._outputsToReopen (#2830): the outputs panic actually switched off while they were open
+  const deckOutputsReopen = new Set();
   const closeMics = () => {
     const held = new Map([...deckHeld].map(([id, h]) => [id, h.muted]));
     deckLeases.clear(); deckHeld.clear();
@@ -946,7 +951,7 @@
         if(kind==='device' && (op==='left'||op==='right'))item.channelVolumes[op==='left'?0:1]=value;
         else item.volume = Math.max(0, Math.min(100, value));
       }
-      if (q.has('muted')) { item.muted = q.get('muted') === 'true'; if (kind === 'device') deckReopen.delete(item.id); }
+      if (q.has('muted')) { item.muted = q.get('muted') === 'true'; if (kind === 'device') { deckReopen.delete(item.id); deckOutputsReopen.delete(item.id); } }
       if (item === deck.audio.devices[0]) Object.assign(audio, { volume: item.volume, muted: item.muted });
     } else if (kind === 'default') {
       const devices = deckDevices();
@@ -977,13 +982,32 @@
       }
     } else if (kind === 'duck') deck.ducking = op !== 'off';
     else if (kind === 'brightness') deck.monitors[0].brightness = Math.max(0, Math.min(100, value));
-    else if (kind === 'panic') { closeMics(); deckDevices().filter(d => d.canControl !== false).forEach(d => d.muted = true); audio.muted = true; }
+    else if (kind === 'panic') {
+      closeMics();
+      deckDevices().filter(d => d.canControl !== false).forEach(d => {
+        if (d.direction === 'output' && !d.muted) deckOutputsReopen.add(d.id);
+        d.muted = true;
+      });
+      audio.muted = true;
+    }
     else if (kind === 'mics-on') {
       // ControlDeck.MicsOn: only the microphones panic or "Mics off" closed
       const mics = deckDevices().filter((d) => d.direction === 'input' && deckReopen.has(d.id));
       if (!mics.length || basicDeckAudio()) return { ok: false, error: 'No microphone muted by PhoneBox to unmute', mics: 'none' };
       mics.forEach((d) => { d.muted = false; deckReopen.delete(d.id); });
       return { ok: true, mics: 'unmuted' };
+    }
+    else if (kind === 'panic-on') {
+      // ControlDeck.PanicOn (#2830): only the microphones and outputs panic switched off
+      const devices = deckDevices();
+      const mics = devices.filter((d) => d.direction === 'input' && d.canControl !== false && deckReopen.has(d.id));
+      const outputs = devices.filter((d) => d.direction === 'output' && d.canControl !== false && deckOutputsReopen.has(d.id));
+      if ((!mics.length && !outputs.length) || basicDeckAudio())
+        return { ok: false, error: 'No audio device muted by PhoneBox to unmute', mics: 'none', outputs: 'none' };
+      mics.forEach((d) => { d.muted = false; deckReopen.delete(d.id); });
+      outputs.forEach((d) => { d.muted = false; deckOutputsReopen.delete(d.id); });
+      if (outputs.includes(deck.audio.devices[0])) audio.muted = false;
+      return { ok: true, mics: mics.length ? 'unmuted' : 'none', outputs: outputs.length ? 'unmuted' : 'none' };
     }
     else if (kind === 'mics-camera-off') {
       // ControlDeck.MicsCameraOff: the microphones only, then the OBS virtual camera (not connected when OBS is off)
@@ -1004,7 +1028,8 @@
       if (id?.startsWith('shortcut:')) return c.shortcuts.some(x => x.id === id.slice(9)) ? { ok: true } : { ok: false, error: 'Configured shortcut is missing' };
       const a = (c.controls?.actions || []).find(x => x.id === id); if (!a) return { ok: false, error: 'Control is not configured' };
       if (a.enabled === false && !(op === 'stop' && /^(task|server|sound|radio)$/.test(a.kind))) return { ok: false, error: 'Control is disabled' };
-      if (a.kind === 'server') actionState[id] = op === 'stop' ? 'Stopped' : 'Running';
+      if (a.kind === 'dnd') actionState.dnd = actionState.dnd === 'On' ? 'Off' : 'On'; // one switch, however many bindings
+      else if (a.kind === 'server') actionState[id] = op === 'stop' ? 'Stopped' : 'Running';
       else if (a.kind === 'task') { if (op === 'stop') actionState[id] = 'Stopped'; else { actionState[id] = 'Running'; setTimeout(() => { actionState[id] = 'Finished'; }, 4000); } }
       else if (a.kind === 'radio') {
         const stop = op === 'stop' || (op === 'toggle' && actionState[id] === 'Playing');

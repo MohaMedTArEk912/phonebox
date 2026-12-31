@@ -103,6 +103,7 @@ public sealed partial class TvMazePosterService : IDisposable
             var ct = cts.Token;
 
             var showUrl = $"https://api.tvmaze.com/singlesearch/shows?q={Uri.EscapeDataString(title)}";
+            if (!PostersAllowed(_config.Get())) return;
             using var res = await _http.GetAsync(showUrl, ct);
             if (res.IsSuccessStatusCode)
             {
@@ -149,6 +150,7 @@ public sealed partial class TvMazePosterService : IDisposable
     {
         try
         {
+            if (!PostersAllowed(_config.Get())) return null;
             using var res = await _http.GetAsync($"https://api.tvmaze.com/shows/{showId}/seasons", ct);
             if (!res.IsSuccessStatusCode) return null;
             await using var stream = await res.Content.ReadAsStreamAsync(ct);
@@ -173,6 +175,7 @@ public sealed partial class TvMazePosterService : IDisposable
             return 0;
         try
         {
+            if (!PostersAllowed(_config.Get())) return 0;
             using var res = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!res.IsSuccessStatusCode) return 0;
             if (res.Content.Headers.ContentLength is > MaxPosterBytes) return 0;
