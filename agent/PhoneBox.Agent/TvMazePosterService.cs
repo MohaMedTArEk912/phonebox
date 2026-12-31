@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -74,55 +75,77 @@ public sealed partial class TvMazePosterService : IDisposable
         if (string.IsNullOrWhiteSpace(parsed.CleanTitle) || parsed.CleanTitle.Length < 2)
             return snap;
 
-        var key = $"{parsed.CleanTitle.Trim().ToLowerInvariant()}|s{parsed.Season}";
+        var yearPart = parsed.Year is > 0 ? $"|y{parsed.Year}" : "";
+        var key = $"{parsed.CleanTitle.Trim().ToLowerInvariant()}{yearPart}|s{parsed.Season}";
         var now = Environment.TickCount64;
 
         lock (_gate)
         {
             if (_cache.TryGetValue(key, out var hit) && hit.Until > now)
             {
-                _cache[key] = (hit.ArtId, hit.Until, now);
-                if (hit.ArtId > 0 && _posters.ContainsKey(hit.ArtId))
-                    return snap with { VideoPosterArtId = hit.ArtId };
-                return snap;
+                if (hit.ArtId > 0)
+                {
+                    if (_posters.ContainsKey(hit.ArtId))
+                    {
+                        _cache[key] = (hit.ArtId, hit.Until, now);
+                        return snap with { VideoPosterArtId = hit.ArtId };
+                    }
+                    // Evicted poster image: drop stale positive cache entry so lookup retries.
+                    _cache.Remove(key);
+                }
+                else
+                {
+                    _cache[key] = (hit.ArtId, hit.Until, now);
+                    return snap;
+                }
             }
             if (!_pending.Add(key))
                 return snap;
         }
 
-        _ = Task.Run(() => ResolveAndCacheAsync(key, parsed.CleanTitle.Trim(), parsed.Season));
+        _ = Task.Run(() => ResolveAndCacheAsync(key, parsed.CleanTitle.Trim(), parsed.Year, parsed.Season));
         return snap;
     }
 
-    private async Task ResolveAndCacheAsync(string key, string title, int? season)
+    private async Task ResolveAndCacheAsync(string key, string title, int? year, int? season)
     {
         var artId = 0;
+        var aborted = false;
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
             var ct = cts.Token;
 
-            var showUrl = $"https://api.tvmaze.com/singlesearch/shows?q={Uri.EscapeDataString(title)}";
-            if (!PostersAllowed(_config.Get())) return;
+            if (!PostersAllowed(_config.Get())) { aborted = true; return; }
+            var showUrl = year is > 0
+                ? $"https://api.tvmaze.com/search/shows?q={Uri.EscapeDataString(title)}"
+                : $"https://api.tvmaze.com/singlesearch/shows?q={Uri.EscapeDataString(title)}";
             using var res = await _http.GetAsync(showUrl, ct);
             if (res.IsSuccessStatusCode)
             {
                 await using var stream = await res.Content.ReadAsStreamAsync(ct);
                 using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-                var root = doc.RootElement;
-                string? posterUrl = null;
-
-                if (season is > 0 && root.TryGetProperty("id", out var idEl) && idEl.TryGetInt32(out var showId))
+                var show = SelectShow(doc.RootElement, year);
+                if (show is { } root)
                 {
-                    posterUrl = await FetchSeasonPosterUrlAsync(showId, season.Value, ct);
-                }
-                if (string.IsNullOrWhiteSpace(posterUrl) && root.TryGetProperty("image", out var imgEl) && imgEl.ValueKind == JsonValueKind.Object)
-                {
-                    posterUrl = Str(imgEl, "medium") ?? Str(imgEl, "original");
-                }
+                    string? posterUrl = null;
 
-                if (!string.IsNullOrWhiteSpace(posterUrl))
-                    artId = await DownloadPosterAsync(posterUrl, ct);
+                    if (season is > 0 && root.TryGetProperty("id", out var idEl) && idEl.TryGetInt32(out var showId))
+                    {
+                        if (!PostersAllowed(_config.Get())) { aborted = true; return; }
+                        posterUrl = await FetchSeasonPosterUrlAsync(showId, season.Value, ct);
+                    }
+                    if (string.IsNullOrWhiteSpace(posterUrl) && root.TryGetProperty("image", out var imgEl) && imgEl.ValueKind == JsonValueKind.Object)
+                    {
+                        posterUrl = Str(imgEl, "medium") ?? Str(imgEl, "original");
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(posterUrl))
+                    {
+                        if (!PostersAllowed(_config.Get())) { aborted = true; return; }
+                        artId = await DownloadPosterAsync(posterUrl, ct);
+                    }
+                }
             }
         }
         catch (Exception ex)
@@ -135,15 +158,38 @@ public sealed partial class TvMazePosterService : IDisposable
             lock (_gate)
             {
                 _pending.Remove(key);
-                _cache[key] = (artId, now + (artId > 0 ? CacheHitMs : CacheMissMs), now);
-                while (_cache.Count > MaxCacheEntries)
+                if (!aborted)
                 {
-                    var oldest = _cache.MinBy(kv => kv.Value.LastUsed).Key;
-                    _cache.Remove(oldest);
+                    _cache[key] = (artId, now + (artId > 0 ? CacheHitMs : CacheMissMs), now);
+                    while (_cache.Count > MaxCacheEntries)
+                    {
+                        var oldest = _cache.MinBy(kv => kv.Value.LastUsed).Key;
+                        _cache.Remove(oldest);
+                    }
                 }
             }
-            if (artId > 0) StateSignal.Poke();
+            if (!aborted && artId > 0) StateSignal.Poke();
         }
+    }
+
+    private static JsonElement? SelectShow(JsonElement root, int? year)
+    {
+        if (root.ValueKind == JsonValueKind.Object)
+            return root;
+        if (root.ValueKind != JsonValueKind.Array)
+            return null;
+
+        JsonElement? first = null;
+        var yearPrefix = year is > 0 ? year.Value.ToString(CultureInfo.InvariantCulture) : null;
+        foreach (var entry in root.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("show", out var show) || show.ValueKind != JsonValueKind.Object)
+                continue;
+            first ??= show;
+            if (yearPrefix is not null && Str(show, "premiered") is { } premiered && premiered.StartsWith(yearPrefix, StringComparison.Ordinal))
+                return show;
+        }
+        return first;
     }
 
     private async Task<string?> FetchSeasonPosterUrlAsync(int showId, int seasonNumber, CancellationToken ct)

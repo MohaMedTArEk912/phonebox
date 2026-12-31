@@ -61,7 +61,6 @@ public static partial class VideoDetector
         bool notMusic = false,
         string? subtitle = null)
     {
-        if (string.IsNullOrWhiteSpace(title)) return "music";
         var combined = string.IsNullOrWhiteSpace(subtitle) ? title : $"{title} {subtitle}";
         var hasVideoExt = VideoExtRx().IsMatch(title);
         var hasAudioExt = AudioExtRx().IsMatch(title);
@@ -83,7 +82,7 @@ public static partial class VideoDetector
         }
 
         // 3. Strong title/filename video signals (covers browsers & generic Media Player).
-        if (hasVideoExt || hasEpisode || hasReleaseTags || hasSiteSuffix)
+        if (hasVideoExt || hasEpisode)
             return "video";
 
         // 4. YouTube / browser music guard: keep music videos, Topic channels and lyric videos as music.
@@ -91,6 +90,8 @@ public static partial class VideoDetector
             || MusicTitleRx().IsMatch(title);
         if (isMusicOnWeb && durMs is > 0 and < 10 * 60_000)
             return "music";
+
+        if (hasReleaseTags || hasSiteSuffix) return "video";
 
         // 5. OS-reported playback type (Windows GSMTC).
         if (string.Equals(playbackTypeHint, "video", StringComparison.OrdinalIgnoreCase))
@@ -118,15 +119,12 @@ public static partial class VideoDetector
     private static bool IsVideoSourceId(string? id)
     {
         if (string.IsNullOrWhiteSpace(id)) return false;
-        var l = id.ToLowerInvariant();
-        return l.Contains("zunevideo") || l.Contains("video.ui") || l.Contains("mpv")
-            || l.Contains("mpc-hc") || l.Contains("mpc-be") || l.Contains("potplayer")
-            || l.Contains("stremio") || l.Contains("jellyfin") || l.Contains("plex")
-            || l.Contains("netflix") || l.Contains("disney") || l.Contains("primevideo")
-            || l.Contains("amazonvideo") || l.Contains("crunchyroll") || l.Contains("infuse")
-            || l.Contains("iina") || l.Contains("kmplayer") || l.Contains("gomplayer")
-            || Regex.IsMatch(l, "(?<![a-z0-9])vlc");
+        return VideoSourceRx().IsMatch(id);
     }
+
+    // Match player identities at token boundaries, never inside a random browser app-ID hash.
+    [GeneratedRegex(@"(?<![a-z0-9])(?:zunevideo|video\.ui|mpv|mpc-hc|mpc-be|potplayer(?:mini(?:64)?)?|stremio|jellyfin|plex|netflix|disney(?:plus)?|primevideo|amazonvideo|crunchyroll|infuse|iina|kmplayer|gomplayer|vlc)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex VideoSourceRx();
 
     private static bool HasEpisodeToken(string text) =>
         SeasonEpRx().IsMatch(text)
@@ -142,10 +140,9 @@ public static partial class VideoDetector
         if (original.Length == 0)
             return new("video", "", null, null, null, null, null, false);
 
-        var work = StripPath(original);
+        var work = StripPath(PlayerSuffixRx().Replace(original, ""));
         work = VideoExtRx().Replace(work, "");
         work = AudioExtRx().Replace(work, "");
-        work = PlayerSuffixRx().Replace(work, "");
         work = StreamingSiteSuffixRx().Replace(work, "");
         work = YouTubeSuffixRx().Replace(work, "");
 
@@ -274,56 +271,84 @@ public static partial class VideoDetector
         return null;
     }
 
+    private static bool TryParseDigits(string raw, out int value)
+    {
+        // Convert Unicode decimal digits (e.g. Arabic-Indic ٠-٩) to ASCII digits without throwing.
+        value = 0;
+        if (string.IsNullOrEmpty(raw)) return false;
+        long acc = 0;
+        foreach (var ch in raw)
+        {
+            var digit = CharUnicodeInfo.GetDecimalDigitValue(ch);
+            if (digit < 0) return false;
+            acc = acc * 10 + digit;
+            if (acc > int.MaxValue) return false;
+        }
+        value = (int)acc;
+        return true;
+    }
+
     private static Match? TryMatchEpisode(string text, out int? season, out int? episode, out int? endEpisode)
     {
         season = null; episode = null; endEpisode = null;
 
         var m = SeasonEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out var s) && TryParseDigits(m.Groups["e"].Value, out var e))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
-            if (m.Groups["ee"].Success && int.TryParse(m.Groups["ee"].Value, out var ee) && ee > episode)
+            season = s;
+            episode = e;
+            if (m.Groups["ee"].Success && TryParseDigits(m.Groups["ee"].Value, out var ee) && ee > e)
                 endEpisode = ee;
             return m;
         }
 
         m = AltEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out s) && TryParseDigits(m.Groups["e"].Value, out e))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+            season = s;
+            episode = e;
             return m;
         }
 
         m = LongSeasonEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out s) && TryParseDigits(m.Groups["e"].Value, out e))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+            season = s;
+            episode = e;
             return m;
         }
 
         m = ArabicEpRx().Match(text);
         if (m.Success)
         {
-            if (m.Groups["s"].Success) season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
-            if (m.Groups["e"].Success) episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
-            return m;
+            var matchedAny = false;
+            if (m.Groups["s"].Success)
+            {
+                if (!TryParseDigits(m.Groups["s"].Value, out s)) return null;
+                season = s;
+                matchedAny = true;
+            }
+            if (m.Groups["e"].Success)
+            {
+                if (!TryParseDigits(m.Groups["e"].Value, out e)) return null;
+                episode = e;
+                matchedAny = true;
+            }
+            if (matchedAny) return m;
         }
 
         m = StandaloneSeasonRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["s"].Value, out s))
         {
-            season = int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
+            season = s;
             return m;
         }
 
         m = StandaloneEpRx().Match(text);
-        if (m.Success)
+        if (m.Success && TryParseDigits(m.Groups["e"].Value, out e))
         {
             season = 1;
-            episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+            episode = e;
             return m;
         }
 
@@ -332,6 +357,8 @@ public static partial class VideoDetector
 
     private static string StripPath(string s)
     {
+        if (!s.Contains('\\') && !s.StartsWith('/') && !VideoExtRx().IsMatch(s) && !AudioExtRx().IsMatch(s))
+            return s;
         var idx = Math.Max(s.LastIndexOf('\\'), s.LastIndexOf('/'));
         return idx >= 0 && idx < s.Length - 1 ? s[(idx + 1)..] : s;
     }
@@ -423,7 +450,7 @@ public static partial class VideoDetector
     private static partial Regex LeadingEpisodeOnlyRx();
 
     // Audio codecs and edition labels are useful for cleanup but do not identify video.
-    [GeneratedRegex(@"\b(2160p|1080p|720p|480p|360p|4K|UHD|Blu[\s.\-]?Ray|BDRip|BRRip|WEBRip|HDRip|DVDRip|HDTV|x264|x265|H\.?264|H\.?265|HEVC|AV1|Dolby[\s.\-]?Vision)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(2160p|1080p|720p|480p|360p|4K|UHD|Blu[\s.\-]?Ray|BDRip|BRRip|WEB[\s.\-]?DL|WEBRip|HDRip|DVDRip|HDTV|x264|x265|H\.?264|H\.?265|HEVC|AV1|Dolby[\s.\-]?Vision)\b", RegexOptions.IgnoreCase)]
     private static partial Regex VideoReleaseRx();
 
     [GeneratedRegex(@"\b(2160p|1080p|720p|480p|360p|4K|UHD|Blu[\s.\-]?Ray|BDRip|BRRip|WEB[\s.\-]?DL|WEBRip|HDRip|DVDRip|HDTV|REMUX|x264|x265|H\.?264|H\.?265|HEVC|AV1|10bit|8bit|HDR10\+?|HDR|Dolby[\s.\-]?Vision|DV|Atmos|TrueHD|DTS[\s.\-]?HD|DDP?5\.?1|DD5\.?1|AAC2?\.?0|AAC|FLAC|AC3|Dual[\s.\-]?Audio|Multi[\s.\-]?Sub|PROPER|REPACK|EXTENDED|UNRATED|DIRECTORS\.?CUT|YIFY|YTS|RARBG|SubsPlease|Erai-raws)\b", RegexOptions.IgnoreCase)]

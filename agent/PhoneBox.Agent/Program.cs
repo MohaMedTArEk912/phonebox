@@ -2471,7 +2471,7 @@ app.ForPhone("the Now playing widget").MapGet("/api/media", (HttpRequest req, Me
 // settings page only (not in Lan.AllowedOverLan): whether a Kodi answers at what is typed
 app.MapPost("/api/kodi/test", async (KodiConfig body, KodiMonitor kodi, CancellationToken ct) => Results.Json(await kodi.Test(body, ct)));
 app.MapPost("/api/sonos/test", async (SonosConfig body, SonosMonitor sonos, CancellationToken ct) => Results.Json(await sonos.Test(body, ct)));
-app.ForPhone("the media buttons").MapPost("/api/media/{action}", async (string action, long? ms, MediaMonitor media, ControlDeck deck, CancellationToken ct) =>
+app.ForPhone("the media buttons").MapPost("/api/media/{action}", async (string action, long? ms, MediaMonitor media, ControlDeck deck, TvMazePosterService tvPosters, CancellationToken ct) =>
 {
     var outcome = await deck.RunWithMediaFocusAsync(async token =>
     {
@@ -2486,17 +2486,17 @@ app.ForPhone("the media buttons").MapPost("/api/media/{action}", async (string a
         return (Ok: ok, Media: deck.EffectiveMedia(media.Snapshot()));
     }, ct);
     StateSignal.Poke();
-    return outcome.Ok ? Results.Json(new { ok = true, media = outcome.Media }) : Results.BadRequest();
+    return outcome.Ok ? Results.Json(new { ok = true, media = tvPosters.Enrich(outcome.Media) }) : Results.BadRequest();
 });
 
 // Now Playing swipes between the players that have a media session (Windows)
-app.ForPhone("shows the next player").MapPost("/api/media/select", async (int? step, MediaMonitor media, ControlDeck deck, ConfigStore cfg) =>
+app.ForPhone("shows the next player").MapPost("/api/media/select", async (int? step, MediaMonitor media, ControlDeck deck, ConfigStore cfg, TvMazePosterService tvPosters) =>
 {
     // the same opt-in as the volume row: only while an enabled Now Playing widget allows controlling the player
     if (!ControlDeck.MediaVolumeAllowed(cfg.Get())) return Results.NotFound();
     var ok = await media.Select(step ?? 1);
     if (ok) StateSignal.Poke();
-    return ok ? Results.Json(new { ok = true, media = deck.EffectiveMedia(media.Snapshot()) }) : Results.BadRequest();
+    return ok ? Results.Json(new { ok = true, media = tvPosters.Enrich(deck.EffectiveMedia(media.Snapshot())) }) : Results.BadRequest();
 });
 
 // Now Playing's volume row: the playing app's own volume in the mixer (Chrome for a YouTube video, Spotify for

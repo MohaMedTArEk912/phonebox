@@ -5,7 +5,26 @@ namespace PhoneBox.Agent.Tests;
 
 public sealed class VideoDetectorTests
 {
+    [Fact]
+    public void PlayerNamesInBrowserHashesAreNotPlayers()
+    {
+        const string id = "Vivaldi.Q7K2MPVAEXAMPLEONLY234567Z";
+        Assert.Equal("Vivaldi", MediaAppName.Friendly(id));
+        Assert.Equal("music", VideoDetector.Classify("Vivaldi", id, "Song", "", "", 180000, null));
+        Assert.Equal("Media Player", MediaAppName.Friendly("Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo"));
+    }
+
     [Theory]
+    [InlineData("Face/Off (1997)", "Face/Off")]
+    [InlineData("film.mkv - VLC media player", "Film")]
+    [InlineData("/videos/film.mkv", "Film")]
+    public void NormalizesTitlesAndPaths(string input, string expected) =>
+        Assert.Equal(expected, VideoDetector.Normalize(input).CleanTitle);
+
+    [Theory]
+    [InlineData("Chrome", "Artist - Song (Official Music Video) [4K]", 240000, null, "music")]
+    [InlineData("Media Player", "Film.WEB-DL", 5400000, "music", "video")]
+    [InlineData("VLC", "", 60000, "video", "video")]
     [InlineData("Media Player", "track.flac", 180000, "music", "music")]
     [InlineData("VLC", "Song (Extended Mix)", 180000, "music", "music")]
     [InlineData("Chrome", "Concert", 780000, "music", "music")]
@@ -13,4 +32,15 @@ public sealed class VideoDetectorTests
     [InlineData("Chrome", "Film.1080p", 180000, "music", "video")]
     public void ClassifiesPlayback(string app, string title, long duration, string? hint, string expected) =>
         Assert.Equal(expected, VideoDetector.Classify(app, null, title, "", "", duration, hint));
+
+    [Theory]
+    [InlineData("Show S٠١E٠٢", 1, 2)]
+    [InlineData("مسلسل الحلقة ١٢", null, 12)]
+    [InlineData("مسلسل الموسم ٢ الحلقة ١٢", 2, 12)]
+    public void ParsesUnicodeDecimalDigitsWithoutThrowing(string input, int? expectedSeason, int expectedEpisode)
+    {
+        var parsed = VideoDetector.Normalize(input);
+        Assert.Equal(expectedSeason, parsed.Season);
+        Assert.Equal(expectedEpisode, parsed.Episode);
+    }
 }
