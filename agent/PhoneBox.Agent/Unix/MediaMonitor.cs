@@ -299,7 +299,11 @@ public sealed class MediaMonitor : BackgroundService
                 return;
             }
             var kind = VideoDetector.Classify(snap.App, snap.SourceId, snap.Title, snap.Artist, snap.Album, snap.DurMs, snap.PlaybackTypeHint);
-            snap = snap with { MediaKind = kind, NotMusic = kind == "video" };
+            snap = snap with
+            {
+                MediaKind = kind,
+                NotMusic = snap.NotMusic || (kind == "video" && VideoDetector.IsConfirmedVideo(snap.Title, snap.PlaybackTypeHint)),
+            };
             if (_macSystemMedia)
             {
                 _shown = new(snap with { ArtId = Art is null ? 0 : _artId, SampledAt = sampledAt }, null, Art, MacSystem: true);
