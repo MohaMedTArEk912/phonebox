@@ -191,4 +191,61 @@ public sealed class VideoHistoryTests : IDisposable
 
         Assert.Equal(@"D:\Series\Severance S01E01.mkv", hit);
     }
+
+    [Theory]
+    [InlineData(89_000, 30_000, false)]
+    [InlineData(90_000, 30_000, false)]
+    [InlineData(90_000, 86_000, true)]
+    [InlineData(600_000, 540_000, true)]
+    public void Store_IsNearEnd_RespectsShortVideoBoundary(long durMs, long posMs, bool expected) =>
+        Assert.Equal(expected, VideoProgressStore.IsNearEnd(posMs, durMs));
+
+    [Fact]
+    public void Store_UnansweredResumeOfferExpiresAfterBoundedPlayback()
+    {
+        using var store = new VideoProgressStore(path: _storePath);
+        store.Observe(MakeVideo("VLC", "Long Film.mkv", posMs: 1_800_000, durMs: 3_600_000, playing: false));
+        store.Observe(null);
+
+        // Initial offer protects checkpoint during early playback
+        Assert.NotNull(store.Observe(MakeVideo("VLC", "Long Film.mkv", posMs: 5_000, durMs: 3_600_000, playing: true)));
+        Assert.NotNull(store.Observe(MakeVideo("VLC", "Long Film.mkv", posMs: 60_000, durMs: 3_600_000, playing: true)));
+        Assert.Equal(1_800_000, Assert.Single(store.ListHistory()).PosMs);
+
+        // After > 120s of elapsed playback, the offer expires and progress records normally
+        store.Observe(MakeVideo("VLC", "Long Film.mkv", posMs: 120_000, durMs: 3_600_000, playing: true));
+        Assert.Null(store.Observe(MakeVideo("VLC", "Long Film.mkv", posMs: 180_000, durMs: 3_600_000, playing: true)));
+        Assert.Equal(180_000, Assert.Single(store.ListHistory()).PosMs);
+    }
+
+    [Fact]
+    public void SourceResolver_RejectsUncPathsAndWeakTitleOverlap()
+    {
+        Assert.False(VideoSourceResolver.LooksLikeLocalPath(@"\\server\share\movie.mkv"));
+        Assert.True(VideoSourceResolver.LooksLikeLocalPath(@"D:\Movies\movie.mkv"));
+        Assert.False(VideoSourceResolver.TitlesMatch("Dune (1984)", "Dune (2021)"));
+        Assert.False(VideoSourceResolver.TitlesMatch("Dark Night Rising", "Dark Morning Fall"));
+        Assert.False(VideoSourceResolver.IsLocalVideoPlayer("Chrome", "chrome"));
+        Assert.True(VideoSourceResolver.IsLocalVideoPlayer("VLC", "vlc"));
+    }
+
+    [Fact]
+    public void Launcher_FromStartClearsPreviousAutoSeek()
+    {
+        var videoFile = Path.Combine(_tempDir, "sample.mkv");
+        File.WriteAllBytes(videoFile, [1, 2, 3]);
+        using var store = new VideoProgressStore(path: _storePath);
+        var entry = new VideoProgressStore.Entry
+        {
+            Key = "v:sample",
+            Title = "Sample",
+            App = "VLC",
+            SourcePath = videoFile,
+            PosMs = 300_000,
+        };
+        store.ArmAutoSeek(entry.Key, entry.Title, 300_000);
+        var launcher = new VideoLauncher(store);
+        launcher.Open(entry, fromStart: true);
+        Assert.Null(store.PeekAutoSeek(MakeVideo("VLC", "Sample.mkv", posMs: 1_000, durMs: 600_000)));
+    }
 }

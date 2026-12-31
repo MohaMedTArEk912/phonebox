@@ -61,41 +61,65 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             return new LaunchResult(false, Error: "File no longer exists on disk.");
 
         var targetPosMs = (fromStart || entry.Completed) ? 0L : Math.Max(0L, entry.PosMs);
-        var fileToken = targetPosMs >= 5_000 ? progress.ArmAutoSeek(entry.Key, entry.Title, targetPosMs) : 0;
+        long fileToken;
+        if (targetPosMs >= 5_000)
+        {
+            fileToken = progress.ArmAutoSeek(entry.Key, entry.Title, targetPosMs);
+        }
+        else
+        {
+            progress.DisarmAutoSeek();
+            fileToken = 0;
+        }
 
 #if WINDOWS
-        var spec = BuildLocalPlayerArgs(raw, entry.App, targetPosMs);
-        if (spec is { } s)
+        var preferred = new List<string>(6);
+        if (!string.IsNullOrWhiteSpace(entry.App)) preferred.Add(entry.App.Trim());
+        foreach (var fallback in new[] { "VLC", "mpv", "MPC-HC", "MPC-BE", "PotPlayer" })
         {
+            if (!preferred.Contains(fallback, StringComparer.OrdinalIgnoreCase))
+                preferred.Add(fallback);
+        }
+
+        foreach (var app in preferred)
+        {
+            var spec = targetPosMs >= 1_000
+                ? BuildLocalPlayerArgs(raw, app, targetPosMs)
+                : BuildStartArgs(raw, app);
+            if (spec is not { } s) continue;
             var exePath = FindPlayerExe(s.ExeName);
-            if (exePath is not null)
+            if (exePath is null) continue;
+            try
             {
-                try
-                {
-                    var psi = new ProcessStartInfo(exePath) { UseShellExecute = false };
-                    foreach (var a in s.Args) psi.ArgumentList.Add(a);
-                    Process.Start(psi);
-                    return new LaunchResult(true, Target: raw, PosMs: targetPosMs, Method: s.ExeName);
-                }
-                catch (Exception ex)
-                {
-                    log?.LogDebug("player launch via {Exe} failed, falling back: {Msg}", exePath, ex.Message);
-                }
+                var psi = new ProcessStartInfo(exePath) { UseShellExecute = false };
+                foreach (var a in s.Args) psi.ArgumentList.Add(a);
+                Process.Start(psi);
+                return new LaunchResult(true, Target: raw, PosMs: targetPosMs, Method: s.ExeName);
+            }
+            catch (Exception ex)
+            {
+                log?.LogDebug("player launch via {Exe} failed: {Msg}", exePath, ex.Message);
             }
         }
 #endif
 
-        try
+        progress.ClearAutoSeek(fileToken);
+        return new LaunchResult(false, Error: "No supported local video player found.");
+    }
+
+    private static (string ExeName, string[] Args)? BuildStartArgs(string filePath, string? app)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || IsBlockedFile(filePath) || !VideoSourceResolver.HasVideoExtension(filePath)) return null;
+        var clean = filePath.Trim().Trim('"');
+        return (app ?? "").Trim() switch
         {
-            Process.Start(new ProcessStartInfo(raw) { UseShellExecute = true });
-            return new LaunchResult(true, Target: raw, PosMs: targetPosMs, Method: "default");
-        }
-        catch (Exception ex)
-        {
-            progress.ClearAutoSeek(fileToken);
-            log?.LogWarning("video-open file failed: {Msg}", ex.Message);
-            return new LaunchResult(false, Error: ex.Message);
-        }
+            "VLC" => ("vlc.exe", [clean]),
+            "mpv" => ("mpv.exe", [clean]),
+            "MPC-HC" => ("mpc-hc64.exe", [clean]),
+            "MPC-BE" => ("mpc-be64.exe", [clean]),
+            "PotPlayer" => ("PotPlayerMini64.exe", [clean]),
+            _ => null,
+        };
     }
 
 #if WINDOWS

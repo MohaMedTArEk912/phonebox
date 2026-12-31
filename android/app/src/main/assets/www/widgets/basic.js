@@ -875,6 +875,7 @@ W.media = {
       const ms = m?.resumePosMs;
       if (!m || !(ms > 0)) return;
       haptic();
+      endScrub(false);
       seekMedia(ms, m);
       resumeBar.hidden = true;
       api('/media/video-resume', 'POST').then((res) => { if (res?.media) setMediaState(res.media); emit('state'); }).catch(() => { toast(tp('Could not seek to saved position')); });
@@ -1004,7 +1005,8 @@ W.media = {
         renderPhonePlayers(sw, m);
         const canOpenArt = !!(m?.phone && m.pkg) || ((source === 'phone' || sw.swapPhone) && phoneMediaPlayers().some((p) => p.selected));
         artWrap.classList.toggle('art-openable', canOpenArt);
-        const isVideo = videoMode && !!(m && !m.idle && m.mediaKind === 'video' && !m.phone);
+        const isComputerVideo = !!(m && !m.idle && m.mediaKind === 'video' && !m.phone);
+        const isVideo = videoMode && isComputerVideo;
         if (box.classList.contains('is-video') !== isVideo) {
           box.classList.toggle('is-video', isVideo);
           if (object) wearObject();
@@ -1012,7 +1014,7 @@ W.media = {
         artWrap.classList.toggle('is-video-frame', isVideo);
         videoPill.toggleAttribute('hidden', !isVideo);
         if (videoSkips) videoSkips.toggleAttribute('hidden', !isVideo);
-        const resumeMs = isVideo && m?.resumePosMs > 0 ? m.resumePosMs : 0;
+        const resumeMs = isComputerVideo && m?.resumePosMs > 0 ? m.resumePosMs : 0;
         resumeBar.toggleAttribute('hidden', !resumeMs);
         if (resumeMs) {
           resumeText.textContent = `${tp('Left off at')} ${fmtTime(resumeMs)}`;

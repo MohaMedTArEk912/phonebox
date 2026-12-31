@@ -43,18 +43,57 @@ public sealed partial class VideoSourceResolver
         "free", "full", "video", "official", "movie", "episode", "season", "part", "hd", "4k", "1080p", "720p",
     };
 
+    private string? _activeSessionId;
+
+    private static readonly HashSet<string> LocalVideoApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "VLC", "mpv", "MPC-HC", "MPC-BE", "PotPlayer", "KMPlayer", "GOM",
+        "Movies & TV", "Media Player", "Infuse", "IINA",
+    };
+
+    [GeneratedRegex(@"(?<![a-z0-9])(?:zunevideo|video\.ui|mpv|mpc-hc|mpc-be|potplayer(?:mini(?:64)?)?|kmplayer|gomplayer|infuse|iina|vlc)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LocalVideoSourceRx();
+
+    internal static bool IsLocalVideoPlayer(string? app, string? sourceId) =>
+        (!string.IsNullOrWhiteSpace(app) && LocalVideoApps.Contains(app.Trim()))
+        || (!string.IsNullOrWhiteSpace(sourceId) && LocalVideoSourceRx().IsMatch(sourceId));
+
+    /// <summary>Clears cached file associations and retry budgets for the active playback session.</summary>
+    public void EndSession()
+    {
+        lock (_gate)
+        {
+            if (_activeSessionId is not null)
+            {
+                _cache.Remove(_activeSessionId);
+                _probes.Remove(_activeSessionId);
+                _activeSessionId = null;
+            }
+        }
+    }
+
     public VideoSourceResolver(ILogger<VideoSourceResolver>? log = null) => _log = log;
 
     public VideoSource? Resolve(MediaSnapshot? snap, Action<string, VideoSource>? onResolved = null)
     {
         if (snap is null || snap.MediaKind != "video" || string.IsNullOrWhiteSpace(snap.Title))
+        {
+            EndSession();
             return null;
+        }
 
         var sessionId = VideoProgressStore.SessionIdOf(snap);
         var nowTick = Environment.TickCount64;
 
         lock (_gate)
         {
+            if (_activeSessionId is not null && !string.Equals(_activeSessionId, sessionId, StringComparison.OrdinalIgnoreCase))
+            {
+                _cache.Remove(_activeSessionId);
+                _probes.Remove(_activeSessionId);
+            }
+            _activeSessionId = sessionId;
+
             if (_cache.TryGetValue(sessionId, out var cached))
             {
                 _cache[sessionId] = (cached.Source, nowTick);
@@ -139,8 +178,8 @@ public sealed partial class VideoSourceResolver
     {
         var t = s.Trim().Trim('"');
         if (t.Length < 4) return false;
-        return (char.IsAsciiLetter(t[0]) && t[1] == ':' && (t[2] == '\\' || t[2] == '/'))
-            || t.StartsWith(@"\\", StringComparison.Ordinal);
+        // Drive-letter local paths only: skip UNC paths so File.Exists never contacts network shares.
+        return char.IsAsciiLetter(t[0]) && t[1] == ':' && (t[2] == '\\' || t[2] == '/');
     }
 
     internal static bool HasVideoExtension(string path)
@@ -166,13 +205,19 @@ public sealed partial class VideoSourceResolver
         var b = NormalizeForMatch(mediaTitle);
         if (a.Length < 2 || b.Length < 2) return false;
 
-        // Reject conflicting episode or season numbers before fuzzy/substring matching.
+        // Reject conflicting episode, season, or release year before fuzzy matching.
         var parsedA = VideoDetector.Normalize(windowOrFileTitle);
         var parsedB = VideoDetector.Normalize(mediaTitle);
         if (parsedA.Season is not null && parsedB.Season is not null && parsedA.Season != parsedB.Season)
             return false;
         if (parsedA.Episode is not null && parsedB.Episode is not null && parsedA.Episode != parsedB.Episode)
             return false;
+        if (parsedA.Year is not null && parsedB.Year is not null && parsedA.Year != parsedB.Year)
+            return false;
+
+        if (parsedA.CleanTitle.Length >= 2 && parsedB.CleanTitle.Length >= 2
+            && string.Equals(parsedA.CleanTitle, parsedB.CleanTitle, StringComparison.OrdinalIgnoreCase))
+            return true;
 
         if (a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal))
             return true;
@@ -192,8 +237,8 @@ public sealed partial class VideoSourceResolver
 
         var shared = wordsA.Count(wordsB.Contains);
         if (shared == 0) return false;
-        var minCount = Math.Min(wordsA.Count, wordsB.Count);
-        return (double)shared / minCount >= 0.5;
+        var maxCount = Math.Max(wordsA.Count, wordsB.Count);
+        return (double)shared / maxCount >= 0.75;
     }
 
     internal static string? ExtractVideoFileFromCommandLine(
@@ -222,14 +267,13 @@ public sealed partial class VideoSourceResolver
 
         if (candidates.Count == 0) return null;
 
-        foreach (var c in candidates)
-        {
-            var fileName = Path.GetFileNameWithoutExtension(c);
-            if (!string.IsNullOrWhiteSpace(mediaTitle) && TitlesMatch(fileName, mediaTitle))
-                return c;
-        }
+        if (string.IsNullOrWhiteSpace(mediaTitle))
+            return candidates.Count == 1 ? candidates[0] : null;
 
-        return string.IsNullOrWhiteSpace(mediaTitle) && candidates.Count == 1 ? candidates[0] : null;
+        var matches = candidates
+            .Where(c => TitlesMatch(Path.GetFileNameWithoutExtension(c), mediaTitle))
+            .ToList();
+        return matches.Count == 1 ? matches[0] : null;
     }
 
     private static List<string> SplitCommandLine(string cmdLine)

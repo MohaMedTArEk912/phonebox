@@ -46,6 +46,7 @@ public sealed class VideoProgressStore : IDisposable
     private const long MinVideoDurMs = 45_000;
     private const long ResumeGapMs = 15_000;
     private const long FinishedTailMs = 60_000;
+    private const long UnansweredOfferMaxPlaybackMs = 120_000;
     private const long PersistIntervalMs = 10_000;
     private const long AutoSeekWindowMs = 25_000;
     private const long AutoSeekToleranceMs = 12_000;
@@ -66,6 +67,8 @@ public sealed class VideoProgressStore : IDisposable
     private bool _activeLastPlaying;
     private bool _activeLastCompleted;
     private Entry? _activePending;
+    private long _activeOfferPlaybackMs;
+    private long _activeOfferLastPosMs = -1;
     private long _activeLastPosMs;
     private long _activeLastDurMs;
     private PendingAutoSeek? _autoSeek;
@@ -105,11 +108,11 @@ public sealed class VideoProgressStore : IDisposable
         }
     }
 
-    private void SaveLocked(bool force)
+    private bool SaveLocked(bool force)
     {
-        if (!_dirty && !force) return;
+        if (!_dirty && !force) return true;
         var nowTick = Environment.TickCount64;
-        if (!force && nowTick - _lastSavedAtTick < PersistIntervalMs) return;
+        if (!force && nowTick - _lastSavedAtTick < PersistIntervalMs) return true;
 
         try
         {
@@ -127,10 +130,12 @@ public sealed class VideoProgressStore : IDisposable
             AppPaths.RestrictToOwner(_path);
             _dirty = false;
             _lastSavedAtTick = nowTick;
+            return true;
         }
         catch (Exception ex)
         {
             _log?.LogDebug("video-progress save: {Msg}", ex.Message);
+            return false;
         }
     }
 
@@ -168,9 +173,9 @@ public sealed class VideoProgressStore : IDisposable
         return keys;
     }
 
-    private static bool IsNearEnd(long posMs, long durMs) =>
+    internal static bool IsNearEnd(long posMs, long durMs) =>
         (durMs >= 10_000 && posMs >= (long)(durMs * 0.95))
-        || (durMs >= MinVideoDurMs * 2 && posMs >= durMs - FinishedTailMs);
+        || (durMs >= 10 * 60_000 && posMs >= durMs - FinishedTailMs);
 
     /// <summary>
     /// Updates saved watch history and playback checkpoint for the active video (flushing to disk when
@@ -199,6 +204,8 @@ public sealed class VideoProgressStore : IDisposable
                 _activeLastPlaying = false;
                 _activeLastCompleted = false;
                 _activePending = null;
+                _activeOfferPlaybackMs = 0;
+                _activeOfferLastPosMs = -1;
                 _activeLastPosMs = 0;
                 _activeLastDurMs = 0;
                 if (endedSession) SaveLocked(force: true);
@@ -233,6 +240,8 @@ public sealed class VideoProgressStore : IDisposable
                 _activeLastPlaying = snap.Playing;
                 _activeLastCompleted = false;
                 _activePending = null;
+                _activeOfferPlaybackMs = 0;
+                _activeOfferLastPosMs = -1;
                 _activeLastPosMs = 0;
                 _activeLastDurMs = 0;
             }
@@ -280,6 +289,8 @@ public sealed class VideoProgressStore : IDisposable
                         SaveLocked(force: false);
                     }
                     _activeKey = existing.Key;
+                    _activeInitialResumeChecked = true;
+                    _activeOfferLastPosMs = posMs;
                     if (_activePending is null || _activePending.PosMs < existing.PosMs)
                         _activePending = existing;
                     return new ResumeOffer(_activePending.PosMs, _activePending.SavedAtMs);
@@ -299,16 +310,28 @@ public sealed class VideoProgressStore : IDisposable
                 _activeInitialResumeChecked = true;
             }
 
-            // If an offer is currently active and unanswered, don't overwrite the saved checkpoint with 0:00..2:00 playback.
+            // If an offer is currently active and unanswered, protect the saved checkpoint only for a bounded amount of playback.
             if (_activePending is not null)
             {
-                if (UpdateSourceFieldsLocked(_activePending, resolvedPath, resolvedKind, resolvedApp, resolvedSourceId))
+                if (snap.Playing && _activeOfferLastPosMs >= 0 && posMs > _activeOfferLastPosMs)
+                    _activeOfferPlaybackMs += Math.Min(posMs - _activeOfferLastPosMs, 60_000);
+                _activeOfferLastPosMs = posMs;
+
+                if (posMs + ResumeGapMs < _activePending.PosMs && _activeOfferPlaybackMs < UnansweredOfferMaxPlaybackMs)
                 {
-                    _dirty = true;
-                    SaveLocked(force: false);
+                    if (UpdateSourceFieldsLocked(_activePending, resolvedPath, resolvedKind, resolvedApp, resolvedSourceId))
+                    {
+                        _dirty = true;
+                        SaveLocked(force: false);
+                    }
+                    _activeKey = _activePending.Key;
+                    return new ResumeOffer(_activePending.PosMs, _activePending.SavedAtMs);
                 }
-                _activeKey = _activePending.Key;
-                return new ResumeOffer(_activePending.PosMs, _activePending.SavedAtMs);
+
+                // Offer timed out after bounded playback or viewer caught up to the saved checkpoint.
+                _activePending = null;
+                _activeDismissed = true;
+                _activeInitialResumeChecked = true;
             }
 
             var isNearEnd = IsNearEnd(posMs, durMs);
@@ -474,33 +497,43 @@ public sealed class VideoProgressStore : IDisposable
         }
     }
 
-    public bool Remove(string key)
+    public bool Remove(string key) => RemoveEntry(key).Removed;
+
+    public (bool Removed, bool Saved) RemoveEntry(string key)
     {
-        if (string.IsNullOrWhiteSpace(key)) return false;
+        if (string.IsNullOrWhiteSpace(key)) return (false, true);
         lock (_gate)
         {
-            if (!_entries.Remove(key.Trim())) return false;
+            if (!_entries.Remove(key.Trim())) return (false, true);
             if (string.Equals(_activeKey, key.Trim(), StringComparison.OrdinalIgnoreCase)) _activeKey = null;
             if (string.Equals(_activePending?.Key, key.Trim(), StringComparison.OrdinalIgnoreCase)) _activePending = null;
             _dirty = true;
-            SaveLocked(force: true);
-            return true;
+            var saved = SaveLocked(force: true);
+            return (true, saved);
         }
     }
 
-    public int ClearHistory()
+    public int ClearHistory() => ClearHistoryWithStatus().Cleared;
+
+    public (int Cleared, bool Saved) ClearHistoryWithStatus()
     {
         lock (_gate)
         {
             var count = _entries.Count;
-            if (count == 0) return 0;
+            if (count == 0 && !_dirty) return (0, true);
             _entries.Clear();
             _activeKey = null;
             _activePending = null;
             _dirty = true;
-            SaveLocked(force: true);
-            return count;
+            var saved = SaveLocked(force: true);
+            return (count, saved);
         }
+    }
+
+    /// <summary>Unconditionally clears any pending auto-seek intent (e.g. when launching a video from the start).</summary>
+    public void DisarmAutoSeek()
+    {
+        lock (_gate) _autoSeek = null;
     }
 
     /// <summary>Arms a one-shot auto-seek so a newly launched video jumps to <paramref name="targetPosMs"/> once ready. Returns a token for clearing/confirming.</summary>
@@ -560,12 +593,18 @@ public sealed class VideoProgressStore : IDisposable
             }
             else if (!string.IsNullOrWhiteSpace(pending.Title) && VideoSourceResolver.TitlesMatch(snap.Title, pending.Title))
             {
-                matched = true;
+                var pTitle = VideoDetector.Normalize(pending.Title);
+                matched = pTitle.Season == parsed.Season
+                    && pTitle.Episode == parsed.Episode
+                    && (pTitle.Year is null || parsed.Year is null || pTitle.Year == parsed.Year);
             }
             else if (!string.IsNullOrWhiteSpace(pending.Key) && _entries.TryGetValue(pending.Key, out var entry))
             {
-                matched = (!string.IsNullOrWhiteSpace(entry.RawTitle) && VideoSourceResolver.TitlesMatch(snap.Title, entry.RawTitle))
-                    || (!string.IsNullOrWhiteSpace(entry.Title) && VideoSourceResolver.TitlesMatch(snap.Title, entry.Title));
+                var idConsistent = entry.Season == parsed.Season
+                    && entry.Episode == parsed.Episode
+                    && (entry.Year is null || parsed.Year is null || entry.Year == parsed.Year);
+                matched = idConsistent && ((!string.IsNullOrWhiteSpace(entry.RawTitle) && VideoSourceResolver.TitlesMatch(snap.Title, entry.RawTitle))
+                    || (!string.IsNullOrWhiteSpace(entry.Title) && VideoSourceResolver.TitlesMatch(snap.Title, entry.Title)));
             }
 
             if (!matched) return null;

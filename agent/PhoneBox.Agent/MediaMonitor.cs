@@ -228,25 +228,37 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config 
         };
         if (nextSnap.MediaKind == "video")
         {
+            var isLocalVideo = VideoSourceResolver.IsLocalVideoPlayer(nextSnap.App, nextSnap.SourceId)
+                || VideoSourceResolver.LooksLikeLocalPath(nextSnap.Title);
             var historyOn = config is not null && VideoProgressStore.HistoryAllowed(config.Get());
-            if (historyOn)
+            if (isLocalVideo)
             {
-                var src = sourceResolver?.Resolve(nextSnap, (sid, found) => progress?.AttachSource(sid, found.Path, found.Kind));
-                progress?.Observe(nextSnap, sourcePath: src?.Path, sourceKind: src?.Kind);
-            }
-            if (progress?.PeekAutoSeek(nextSnap) is { } autoSeek)
-            {
-                try
+                if (historyOn)
                 {
-                    var seeked = await s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(autoSeek.TargetPosMs + StreamTimelines.Shared.StartOf(s.SourceAppUserModelId)).Ticks);
-                    if (seeked) progress.ConfirmAutoSeek(nextSnap, autoSeek.Token);
+                    var src = sourceResolver?.Resolve(nextSnap, (sid, found) => progress?.AttachSource(sid, found.Path, found.Kind));
+                    progress?.Observe(nextSnap, sourcePath: src?.Path, sourceKind: src?.Kind);
                 }
-                catch (Exception ex) { log.LogDebug("video auto-seek: {Msg}", ex.Message); }
+                if (progress?.PeekAutoSeek(nextSnap) is { } autoSeek)
+                {
+                    try
+                    {
+                        var seeked = await s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(autoSeek.TargetPosMs + StreamTimelines.Shared.StartOf(s.SourceAppUserModelId)).Ticks);
+                        if (seeked) progress.ConfirmAutoSeek(nextSnap, autoSeek.Token);
+                    }
+                    catch (Exception ex) { log.LogDebug("video auto-seek: {Msg}", ex.Message); }
+                }
+            }
+            else
+            {
+                sourceResolver?.EndSession();
+                if (historyOn) progress?.Observe(null);
             }
         }
-        else if (config is not null && VideoProgressStore.HistoryAllowed(config.Get()))
+        else
         {
-            progress?.Observe(nextSnap);
+            sourceResolver?.EndSession();
+            if (config is not null && VideoProgressStore.HistoryAllowed(config.Get()))
+                progress?.Observe(nextSnap);
         }
         _snap = nextSnap;
     }

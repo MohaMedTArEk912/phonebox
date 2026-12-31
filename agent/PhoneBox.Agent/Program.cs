@@ -2487,22 +2487,27 @@ app.ForPhone("video resume prompt").MapPost("/api/media/video-resume", async (bo
     if (!VideoProgressStore.HistoryAllowed(cfg.Get())) return Results.NotFound();
     var shown = deck.EffectiveMedia(media.Snapshot());
     if (shown is null || shown.ReadOnly || shown.MediaKind != "video") return Results.BadRequest(new { ok = false, error = "No active controllable video." });
+    var initialSessionId = VideoProgressStore.SessionIdOf(shown);
     if (dismiss == true)
     {
         progress.DismissCurrent(shown);
         StateSignal.Poke();
         return Results.Json(new { ok = true, media = deck.EffectiveMedia(media.Snapshot()) });
     }
-    var resumeMs = progress.PeekResumePosMs(shown);
-    if (resumeMs is not > 0)
+    if (progress.PeekResumePosMs(shown) is not > 0)
         return Results.BadRequest(new { ok = false, error = "No saved resume position." });
     var ok = await deck.RunWithMediaFocusAsync(async _ =>
     {
-        if (shown.CanSeek && shown.DurMs > 0)
-            return await media.Control("seek", Math.Clamp(resumeMs.Value, 0L, shown.DurMs));
-        return false;
+        var cur = deck.EffectiveMedia(media.Snapshot());
+        if (cur is null || cur.ReadOnly || cur.MediaKind != "video" || VideoProgressStore.SessionIdOf(cur) != initialSessionId)
+            return false;
+        var curResumeMs = progress.PeekResumePosMs(cur);
+        if (curResumeMs is not > 0 || !cur.CanSeek || cur.DurMs <= 0)
+            return false;
+        var seeked = await media.Control("seek", Math.Clamp(curResumeMs.Value, 0L, cur.DurMs));
+        if (seeked) progress.DismissCurrent(cur);
+        return seeked;
     }, ct);
-    if (ok) progress.DismissCurrent(shown);
     StateSignal.Poke();
     return ok
         ? Results.Json(new { ok = true, media = deck.EffectiveMedia(media.Snapshot()) })
@@ -2536,15 +2541,19 @@ app.ForPhone("delete video history").MapPost("/api/media/video-history/delete", 
     if (!VideoProgressStore.HistoryAllowed(cfg.Get())) return Results.NotFound();
     if (body.All)
     {
-        var count = progress.ClearHistory();
+        var (count, saved) = progress.ClearHistoryWithStatus();
         StateSignal.Poke();
-        return Results.Json(new { ok = true, cleared = count });
+        return saved
+            ? Results.Json(new { ok = true, cleared = count })
+            : Results.Json(new { ok = false, error = "Could not save video history." }, statusCode: 500);
     }
     if (string.IsNullOrWhiteSpace(body.Key))
         return Results.BadRequest(new { ok = false, error = "Missing video key." });
-    var removed = progress.Remove(body.Key);
+    var (removed, entrySaved) = progress.RemoveEntry(body.Key);
     StateSignal.Poke();
-    return Results.Json(new { ok = removed });
+    return entrySaved
+        ? Results.Json(new { ok = removed })
+        : Results.Json(new { ok = false, error = "Could not save video history." }, statusCode: 500);
 });
 // settings page only (not in Lan.AllowedOverLan): whether a Kodi answers at what is typed
 app.MapPost("/api/kodi/test", async (KodiConfig body, KodiMonitor kodi, CancellationToken ct) => Results.Json(await kodi.Test(body, ct)));
