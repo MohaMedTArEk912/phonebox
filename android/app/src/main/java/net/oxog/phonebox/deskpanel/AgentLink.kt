@@ -644,18 +644,31 @@ class AgentLink(private val context: Context, private val onConnectedRouteChange
         }
     }
 
+    private val usbGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
+    internal fun currentUsbGeneration(): Int = usbGeneration.get()
+
     /** Probes whether the USB adb-reverse tunnel is currently reachable and accepting connections. */
-    internal fun isUsbReady(): Boolean {
+    internal fun isUsbReady(expectedGen: Int? = null): Boolean {
+        val gen = expectedGen ?: usbGeneration.get()
         val pin = UsbKey.pin(context) ?: return false
         return when (UsbProbe.check(usbFactoryFor(pin), "127.0.0.1", USB_PORT)) {
-            UsbProbe.Result.REACHABLE -> { usbHealth.ok(); true }
-            UsbProbe.Result.STALLED -> { usbHealth.down(); false }
+            UsbProbe.Result.REACHABLE -> {
+                if (usbGeneration.get() != gen) return false
+                usbHealth.ok()
+                true
+            }
+            UsbProbe.Result.STALLED -> {
+                if (usbGeneration.get() == gen) usbHealth.down()
+                false
+            }
             UsbProbe.Result.REFUSED -> false
         }
     }
 
     /** Marks the USB tunnel down right after unplugging so the next request fails over to Wi-Fi immediately. */
     internal fun markUsbDisconnected() {
+        usbGeneration.incrementAndGet()
         usbHealth.down()
     }
 

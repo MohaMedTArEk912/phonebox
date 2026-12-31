@@ -336,7 +336,7 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var standbyAgentDataAt = 0L   // elapsedRealtime of the agent's last answer, either transport
     @Volatile private var standbyUsbLink = false    // an enumerated USB data link proves that computer is running
     @Volatile private var standbyPlugged = true     // USB charge state: the "power" criterion, and probe timing
-    @Volatile private var panelStreamOpen = false   // tracks live SSE stream state separately from last request route
+    private var lastHandledUsbLink: Boolean? = null // last USB state handled for stream handoff, separate from polled state
     private val usbUpgradeToken = Any()
     private var wifiNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     @Volatile private var standbyHostAlive = true   // what standby acts on; reconciled by standbyTick
@@ -469,29 +469,7 @@ class MainActivity : Activity(), SensorEventListener {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val up = intent?.getBooleanExtra("configured", false) == true ||
                     intent?.getBooleanExtra("connected", false) == true
-                if (up == standbyUsbLink) return
-                standbyUsbLink = up
-                standbyHandler.removeCallbacksAndMessages(usbUpgradeToken)
-                Log.i("PhoneBox", "power standby: USB data link -> $up")
-                if (!up) {
-                    link.markUsbDisconnected()
-                    if (link.route == AgentLink.Route.USB) stream.reconnectNow()
-                } else {
-                    for (delayMs in longArrayOf(1500L, 4000L)) {
-                        val probe = Runnable {
-                            if (destroyed || !standbyUsbLink || link.route == AgentLink.Route.USB) return@Runnable
-                            Thread({
-                                if (!destroyed && standbyUsbLink && link.route != AgentLink.Route.USB && link.isUsbReady()) {
-                                    Log.i("PhoneBox", "USB tunnel ready: upgrading route from ${link.route} to USB")
-                                    stream.reconnectNow()
-                                }
-                            }, "pb-usb-upgrade").apply { isDaemon = true }.start()
-                        }
-                        standbyHandler.postAtTime(probe, usbUpgradeToken, SystemClock.uptimeMillis() + delayMs)
-                    }
-                }
-                standbyHandler.removeCallbacks(standbyTick)
-                standbyHandler.post(standbyTick)
+                handleUsbLinkChange(up)
             }
         }
         val screen = object : BroadcastReceiver() {
@@ -524,6 +502,38 @@ class MainActivity : Activity(), SensorEventListener {
         }
         standbyPlugged = standbyPluggedFrom(registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         standbyUsbLink = standbyReadUsbLink()
+        lastHandledUsbLink = standbyUsbLink
+    }
+
+    /** Handles USB plug/unplug transitions from either the broadcast receiver or standby polling. */
+    private fun handleUsbLinkChange(up: Boolean) {
+        if (up == lastHandledUsbLink) return
+        lastHandledUsbLink = up
+        standbyUsbLink = up
+        standbyHandler.removeCallbacksAndMessages(usbUpgradeToken)
+        Log.i("PhoneBox", "power standby: USB data link -> $up")
+        if (!up) {
+            link.markUsbDisconnected()
+            if (stream.activeRoute == AgentLink.Route.USB) stream.reconnectNow()
+        } else {
+            val gen = link.currentUsbGeneration()
+            for (delayMs in longArrayOf(1500L, 4000L)) {
+                val probe = Runnable {
+                    if (destroyed || !standbyUsbLink || stream.activeRoute == AgentLink.Route.USB) return@Runnable
+                    Thread({
+                        if (!destroyed && standbyUsbLink && link.currentUsbGeneration() == gen && stream.activeRoute != AgentLink.Route.USB && link.isUsbReady(gen)) {
+                            if (link.currentUsbGeneration() == gen && stream.activeRoute != AgentLink.Route.USB) {
+                                Log.i("PhoneBox", "USB tunnel ready: upgrading stream from ${stream.activeRoute} to USB")
+                                stream.reconnectNow()
+                            }
+                        }
+                    }, "pb-usb-upgrade").apply { isDaemon = true }.start()
+                }
+                standbyHandler.postAtTime(probe, usbUpgradeToken, SystemClock.uptimeMillis() + delayMs)
+            }
+        }
+        standbyHandler.removeCallbacks(standbyTick)
+        standbyHandler.post(standbyTick)
     }
 
     private fun standbyUnregisterReceivers() {
@@ -603,7 +613,7 @@ class MainActivity : Activity(), SensorEventListener {
         override fun run() {
             if (standbyDestroyed || standbyMode == "off") return
 
-            standbyUsbLink = standbyReadUsbLink()
+            handleUsbLinkChange(standbyReadUsbLink())
             standbyReconcile()
 
             if (!standbyHostAlive) standbyProbe()
@@ -717,8 +727,6 @@ class MainActivity : Activity(), SensorEventListener {
         // often, up to every 30 s (#1035): each attempt costs a connection, and the panel's own poll still notices the computer coming back
         stream = AgentStream(link, retryMaxMs = PANEL_STREAM_RETRY_MAX_MS, quickRetries = PANEL_STREAM_QUICK_RETRIES,
             shouldRotateWifi = { standbyUsbLink || standbyUsbReceiver == null }) { event, data ->
-            if (event == "open") panelStreamOpen = true
-            else if (event == "close") panelStreamOpen = false
             markHostAnswer()   // a beat on the live stream is proof of life too
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
             runOnUiThread { if (!destroyed) web.evaluateJavascript(js, null) }
@@ -731,7 +739,7 @@ class MainActivity : Activity(), SensorEventListener {
                 .build()
             val cb = object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
-                    if (!destroyed && !panelStreamOpen && link.route != AgentLink.Route.USB) {
+                    if (!destroyed && stream.activeRoute == null) {
                         Log.i("PhoneBox", "Wi-Fi available: reconnecting stream")
                         stream.reconnectNow()
                     }
