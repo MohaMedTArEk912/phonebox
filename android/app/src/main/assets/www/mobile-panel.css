@@ -121,6 +121,10 @@ body:has(.cam-big) #pager {overflow:visible !important;scroll-snap-type:none !im
 body:has(.chat-photo-lightbox) :is(#pbPower,#pbMouse,#pbAndroid,#pbSpeaker),
 body:has(.cam-big) :is(#pbPower,#pbMouse,#pbAndroid,#pbSpeaker) {display:none !important}
 #pager>.page .w-shortcuts {padding:10px 12px 12px;background:transparent !important}
+#pager>.page .w-project-opener {padding:12px 14px !important;background:transparent !important}
+#pager>.page .w-project-opener .proj-grid,
+#pager>.page .w-project-opener .proj-ed-gallery {padding-bottom:max(28px,env(safe-area-inset-bottom))}
+body:has(.proj-editor:not([hidden])) #dots {display:none !important}
 #pager>.page .w-media {padding:12px 14px}
 #pager>.page .w-clock {padding:10px 14px}
 #pager>.page .w-stat {padding:10px 12px}

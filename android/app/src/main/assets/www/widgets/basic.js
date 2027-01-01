@@ -1,5 +1,5 @@
 import { createVoiceControls } from '../voice-input.js';
-import { $, dayReady, dayTime, dayToday, API, D, LEVEL_COLOR, alarmWake, isWorkBuddyApproval, approvals, lightOf, phoneMediaArt, phoneMediaControl, phoneMediaPlayers, phoneMediaPlayerIcon, selectPhoneMediaPlayer, openPhoneMediaPlayer, setPhoneMediaPlayerOrder, phoneAudio, phoneMute, phoneVolume, resolveMedia, setMediaChoice, LOCALE, mediaHtml, METRICS, metricOf, PANEL_HEADERS, PREVIEW, Q_STYLE, providerLogo, S_ORDER, scrollBehavior, agentClock, ago, api, bridge, averageColor, buildLayout, buzz, cfg, chime, cfgVersion, chart, whiteChartDash, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, clockPeriod, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, goPage, gotoProcesses, gpuMem, gpusOf, h, en, haptic, hasProcessesPage, hist, hour12, icon, idle, isShortcutDashboard, keyButton, setKeyFace, labelled, levelOf, linkGitHubPullRequest, mediaPosMs, metricText, online, openSheet, paceInfo, pad, prRow, pushIsOn, pushView, quotaProviders, quotaWanted, hiddenAccountsFor, r1, resolvePage, swapGb, registerProcessesSorter, renderStatus, ringSvg, setArtColor, releaseArt, configMark, configReadSince, loadConfig, localWriteStored, setMediaState, setVolDragging, shortDur, shortGpu, cpuModel, cpuSensors, degText, gpuFan, gpuPower, store, t, tick, toast, toolTitle, volDragging, wxBlock, wxDeg, wxIcon, emo, rich, tp, tpv, quotaText, providersFor, pages, curPage, mainCount, gotoPageRef, tapPlayPause, endPlayHold, seekMedia, notePic, wallNow, clockNow, noteColour, noteTellers, notesChanged, markNotesRead, nightOn, dimmed, setText, boxOf } from '../main.js';
+import { $, dayReady, dayTime, dayToday, API, BROWSER, D, LEVEL_COLOR, alarmWake, isWorkBuddyApproval, approvals, lightOf, loadPanelPicture, phoneMediaArt, phoneMediaControl, phoneMediaPlayers, phoneMediaPlayerIcon, selectPhoneMediaPlayer, openPhoneMediaPlayer, setPhoneMediaPlayerOrder, phoneAudio, phoneMute, phoneVolume, resolveMedia, setMediaChoice, LOCALE, mediaHtml, METRICS, metricOf, PANEL_HEADERS, PREVIEW, Q_STYLE, providerLogo, S_ORDER, scrollBehavior, agentClock, ago, api, bridge, averageColor, buildLayout, buzz, cfg, chime, cfgVersion, chart, whiteChartDash, color, cssVar, currentProcessesSort, emit, fillIcon, fmtClock, clockPeriod, fmtDur, fmtHM, fmtMem, fmtReset, fmtTime, fmtValue, goPage, gotoProcesses, gpuMem, gpusOf, h, en, haptic, hasProcessesPage, hist, hour12, icon, idle, isShortcutDashboard, keyButton, setKeyFace, labelled, levelOf, linkGitHubPullRequest, mediaPosMs, metricText, online, openSheet, paceInfo, pad, prRow, pushIsOn, pushView, quotaProviders, quotaWanted, hiddenAccountsFor, r1, resolvePage, swapGb, registerProcessesSorter, renderStatus, ringSvg, setArtColor, releaseArt, configMark, configReadSince, loadConfig, localWriteStored, setMediaState, setVolDragging, shortDur, shortGpu, cpuModel, cpuSensors, degText, gpuFan, gpuPower, store, t, tick, toast, toolTitle, volDragging, wxBlock, wxDeg, wxIcon, emo, rich, tp, tpv, quotaText, providersFor, pages, curPage, mainCount, gotoPageRef, tapPlayPause, endPlayHold, seekMedia, notePic, wallNow, clockNow, noteColour, noteTellers, notesChanged, markNotesRead, nightOn, dimmed, setText, boxOf } from '../main.js';
 import { W } from '../registry.js';
 import { weatherCity } from '../main.js';
 import { weekStartDay } from './time.js';
@@ -1759,24 +1759,65 @@ function openChatPhotoLightbox(src) {
 const sharedProjectState = {
   tool: 'antigravity',
   query: '',
+  editMode: false,
   customOpen: false,
   customPath: '',
   customLabel: '',
   scrollTop: 0,
+  hiddenCount: 0,
   cache: { antigravity: null, codex: null },
   exeFound: { antigravity: true, codex: true },
   loading: { antigravity: false, codex: false },
 };
 
+const canEditProjects = () => BROWSER && !window.__pbViewOnly;
+
+const projectFaviconUrl = (id, rev) =>
+  `${API}/shortcuts/project-favicon?id=${encodeURIComponent(id)}&v=${encodeURIComponent(String(rev))}`;
+
+const projectRelImageUrl = (id, rel) =>
+  `${API}/shortcuts/project-favicon?id=${encodeURIComponent(id)}&rel=${encodeURIComponent(rel)}`;
+
+const PROJ_MONOCLRS = ['#2563eb', '#0d9488', '#7c3aed', '#d97706', '#db2777', '#059669', '#4f46e5', '#0284c7'];
+function projectColor(name) {
+  let hash = 0;
+  const s = String(name || '');
+  for (let i = 0; i < s.length; i++) hash = ((hash << 5) - hash + s.charCodeAt(i)) | 0;
+  return PROJ_MONOCLRS[Math.abs(hash) % PROJ_MONOCLRS.length];
+}
+
+function createProjectIcon(proj, cls = 'proj-tile-ico') {
+  const letter = (String(proj.name || '?').trim()[0] || '?').toUpperCase();
+  const fallback = h('span', 'proj-ico-fallback', letter);
+  const wrap = h('div', cls, fallback);
+  wrap.style.setProperty('--proj-c', projectColor(proj.name));
+  if (proj.iconRev) {
+    loadPanelPicture(wrap, projectFaviconUrl(proj.id, proj.iconRev), (img) => {
+      img.className = 'proj-ico-img';
+      img.alt = '';
+      img.decoding = 'async';
+      wrap.classList.add('has-img');
+      wrap.replaceChildren(img);
+    });
+  }
+  return wrap;
+}
+
 function createProjectOpener(opts = {}) {
   const state = opts.state || sharedProjectState;
-  const allowPin = opts.allowPin !== false;
+  const editable = canEditProjects();
+  if (!editable) {
+    state.editMode = false;
+    state.customOpen = false;
+  }
   const apiBase = (tool = state.tool) => (tool === 'codex' ? '/shortcuts/codex-projects' : '/shortcuts/antigravity-projects');
   const toolName = (tool = state.tool) => (tool === 'codex' ? 'Codex' : 'Antigravity');
 
-  const root = h('div', 'proj-opener' + (opts.compact ? ' compact' : ''));
+  const root = h('div', 'proj-opener proj-screen' + (editable ? ' can-edit' : ' view-only'));
   const status = h('div', 'shortcut-winapps-status');
-  const list = h('div', 'proj-list');
+  const grid = h('div', 'proj-grid');
+  const countEl = h('span', 'proj-count', '');
+  let editingProj = null;
 
   const tabs = h('div', 'proj-tabs', [
     ['antigravity', '✦ Antigravity'],
@@ -1800,6 +1841,31 @@ function createProjectOpener(opts = {}) {
     return b;
   }));
 
+  const editBtn = editable ? h('button', 'proj-edit-btn', state.editMode ? 'Done' : '✎ Edit') : null;
+  if (editBtn) {
+    editBtn.type = 'button';
+    editBtn.setAttribute('aria-pressed', String(!!state.editMode));
+  }
+
+  const refreshBtn = h('button', 'proj-refresh-btn', '↻');
+  refreshBtn.type = 'button';
+  refreshBtn.title = 'Refresh projects';
+  refreshBtn.setAttribute('aria-label', 'Refresh projects');
+  refreshBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    haptic();
+    state.cache[state.tool] = null;
+    load(state.tool);
+  });
+
+  const headRight = editable ? h('div', 'proj-head-actions', editBtn, refreshBtn) : null;
+  const head = h('header', 'proj-screen-head',
+    h('div', 'proj-screen-title-wrap',
+      h('h2', 'proj-screen-title', opts.title || 'Open Project'),
+      countEl),
+    ...(headRight ? [headRight] : []));
+
+  // PWA Edit-mode toolbar (search + custom folder path)
   const search = document.createElement('input');
   search.type = 'search';
   search.className = 'proj-input proj-search-input';
@@ -1807,15 +1873,23 @@ function createProjectOpener(opts = {}) {
   search.setAttribute('aria-label', 'Search project folders');
   search.value = state.query || '';
 
-  const customToggle = h('button', 'proj-custom-toggle', '+ Path');
-  customToggle.type = 'button';
-  customToggle.title = 'Open or pin a custom folder path';
-  customToggle.setAttribute('aria-expanded', String(!!state.customOpen));
-
-  const searchBar = h('div', 'proj-search-bar', search, customToggle);
+  const customToggle = editable ? h('button', 'proj-custom-toggle', '+ Path') : null;
+  if (customToggle) {
+    customToggle.type = 'button';
+    customToggle.title = 'Open or save a custom folder path';
+    customToggle.setAttribute('aria-expanded', String(!!state.customOpen));
+  }
+  const restoreBtn = editable ? h('button', 'proj-custom-toggle proj-restore-btn', 'Restore') : null;
+  if (restoreBtn) {
+    restoreBtn.type = 'button';
+    restoreBtn.hidden = true;
+    restoreBtn.title = 'Restore removed projects';
+  }
+  const searchBar = h('div', 'proj-search-bar', search, ...(restoreBtn ? [restoreBtn] : []), ...(customToggle ? [customToggle] : []));
+  searchBar.hidden = !(editable && state.editMode);
 
   const customRow = h('div', 'proj-custom');
-  customRow.hidden = !state.customOpen;
+  customRow.hidden = !(editable && state.editMode && state.customOpen);
   const customPathInp = document.createElement('input');
   customPathInp.type = 'text';
   customPathInp.className = 'proj-input proj-path-inp';
@@ -1825,35 +1899,469 @@ function createProjectOpener(opts = {}) {
   const customLabelInp = document.createElement('input');
   customLabelInp.type = 'text';
   customLabelInp.className = 'proj-input proj-label-inp';
-  customLabelInp.placeholder = 'Label';
-  customLabelInp.setAttribute('aria-label', 'Shortcut label');
+  customLabelInp.placeholder = 'Project name';
+  customLabelInp.setAttribute('aria-label', 'Project label');
   customLabelInp.value = state.customLabel || '';
   const customOpenBtn = h('button', 'proj-btn-open', 'Open');
   customOpenBtn.type = 'button';
-  const customAddBtn = allowPin ? h('button', 'proj-btn-sec', '+ Pin') : null;
-  if (customAddBtn) customAddBtn.type = 'button';
-  const customSub = h('div', 'proj-custom-sub', ...(allowPin ? [customLabelInp] : []), customOpenBtn, ...(customAddBtn ? [customAddBtn] : []));
+  const customAddBtn = h('button', 'proj-btn-sec', '★ Save');
+  customAddBtn.type = 'button';
+  const customSub = h('div', 'proj-custom-sub', customLabelInp, customOpenBtn, customAddBtn);
   customRow.append(customPathInp, customSub);
 
-  root.append(tabs, searchBar, customRow, status, list);
-  for (const ev of ['pointerdown', 'touchstart', 'click']) root.addEventListener(ev, (e) => e.stopPropagation());
+  // PWA-only Project Editor view (name + suggested icons + all project photos + upload)
+  const editorView = h('div', 'proj-editor');
+  editorView.hidden = true;
 
-  customToggle.addEventListener('click', (e) => {
-    e.stopPropagation();
-    haptic();
-    state.customOpen = !state.customOpen;
-    customRow.hidden = !state.customOpen;
-    customToggle.setAttribute('aria-expanded', String(state.customOpen));
-    customToggle.textContent = state.customOpen ? 'Hide' : '+ Path';
-    if (state.customOpen) customPathInp.focus();
-  });
+  const mainView = h('div', 'proj-main-view', head, tabs, searchBar, customRow, status, grid);
+  root.append(mainView, editorView);
 
   const syncTabs = () => {
     for (const x of tabs.children) x.setAttribute('aria-pressed', String(x.dataset.tool === state.tool));
     search.placeholder = `Search ${toolName()} projects…`;
-    customRow.hidden = !state.customOpen;
-    customToggle.setAttribute('aria-expanded', String(!!state.customOpen));
-    customToggle.textContent = state.customOpen ? 'Hide' : '+ Path';
+    const inEdit = editable && state.editMode;
+    root.classList.toggle('is-editing', inEdit);
+    if (editBtn) {
+      editBtn.textContent = inEdit ? 'Done' : '✎ Edit';
+      editBtn.setAttribute('aria-pressed', String(inEdit));
+    }
+    searchBar.hidden = !inEdit;
+    customRow.hidden = !(inEdit && state.customOpen);
+    if (customToggle) {
+      customToggle.setAttribute('aria-expanded', String(!!state.customOpen));
+      customToggle.textContent = state.customOpen ? 'Hide' : '+ Path';
+    }
+    if (restoreBtn) {
+      const n = state.hiddenCount || 0;
+      restoreBtn.hidden = !inEdit || n <= 0;
+      restoreBtn.textContent = `↺ Restore (${n})`;
+    }
+  };
+
+  const removeProject = async (proj) => {
+    try {
+      const r = await fetch(API + '/shortcuts/project-remove?id=' + encodeURIComponent(proj.id), {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { ...PANEL_HEADERS },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Could not remove project.');
+      const targetPath = String(proj.path || '').toLowerCase();
+      for (const tKey of ['antigravity', 'codex']) {
+        if (state.cache[tKey]) {
+          state.cache[tKey] = state.cache[tKey].filter(
+            (item) => item.id !== proj.id && (!targetPath || String(item.path || '').toLowerCase() !== targetPath)
+          );
+        }
+      }
+      state.hiddenCount = typeof d.hiddenCount === 'number' ? d.hiddenCount : (state.hiddenCount || 0) + 1;
+      toast('Removed ' + proj.name, 'ok');
+      syncTabs();
+      return true;
+    } catch (err) {
+      status.textContent = err.message || 'Could not remove project.';
+      toast(err.message || 'Could not remove project.', 'err');
+      return false;
+    }
+  };
+
+  if (restoreBtn) {
+    restoreBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      restoreBtn.disabled = true;
+      try {
+        const r = await fetch(API + '/shortcuts/project-restore', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { ...PANEL_HEADERS },
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Could not restore projects.');
+        state.hiddenCount = 0;
+        state.cache.antigravity = null;
+        state.cache.codex = null;
+        toast(`Restored ${d.restored || 0} project(s)`, 'ok');
+        syncTabs();
+        load(state.tool);
+      } catch (err) {
+        toast(err.message || 'Could not restore projects.', 'err');
+      } finally {
+        restoreBtn.disabled = false;
+      }
+    });
+  }
+
+  if (editBtn) {
+    editBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      haptic();
+      state.editMode = !state.editMode;
+      if (!state.editMode) {
+        state.customOpen = false;
+        state.query = '';
+        search.value = '';
+      }
+      syncTabs();
+      render();
+    });
+  }
+
+  if (customToggle) {
+    customToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      haptic();
+      state.customOpen = !state.customOpen;
+      syncTabs();
+      if (state.customOpen) customPathInp.focus();
+    });
+  }
+
+  const closeEditor = () => {
+    editingProj = null;
+    editorView.hidden = true;
+    editorView.replaceChildren();
+    mainView.hidden = false;
+    render();
+  };
+
+  const compressUploadImage = (file) => new Promise((resolve, reject) => {
+    if (!file || !String(file.type || '').startsWith('image/')) {
+      reject(new Error('Pick an image file.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      if (file.type === 'image/svg+xml' && file.size <= 512_000) {
+        resolve(rawUrl);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxSide = 256;
+        let w = img.naturalWidth || img.width || 0;
+        let h2 = img.naturalHeight || img.height || 0;
+        if (!w || !h2) { reject(new Error('Empty image.')); return; }
+        if (w > maxSide || h2 > maxSide) {
+          const scale = maxSide / Math.max(w, h2);
+          w = Math.max(1, Math.round(w * scale));
+          h2 = Math.max(1, Math.round(h2 * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h2;
+        const c2 = canvas.getContext('2d');
+        if (!c2) { reject(new Error('Canvas unavailable.')); return; }
+        c2.drawImage(img, 0, 0, w, h2);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  const openEditor = async (proj) => {
+    if (!editable) return;
+    editingProj = proj;
+    mainView.hidden = true;
+    editorView.hidden = false;
+
+    const backBtn = h('button', 'proj-ed-back', '← Back');
+    backBtn.type = 'button';
+    backBtn.addEventListener('click', (e) => { e.stopPropagation(); haptic(); closeEditor(); });
+
+    const edTitle = h('h2', 'proj-ed-title', 'Edit Project');
+    const edHead = h('header', 'proj-ed-head', backBtn, edTitle);
+
+    const previewWrap = h('div', 'proj-ed-preview-slot', createProjectIcon(proj, 'proj-tile-ico proj-ed-ico'));
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'proj-input proj-ed-name-inp';
+    nameInput.maxLength = 48;
+    nameInput.value = proj.name || '';
+    nameInput.placeholder = 'Project name';
+    nameInput.setAttribute('aria-label', 'Project display name');
+
+    const saveNameBtn = h('button', 'proj-btn-open', 'Save');
+    saveNameBtn.type = 'button';
+
+    const nameRow = h('div', 'proj-ed-name-row', nameInput, saveNameBtn);
+
+    const pathInput = document.createElement('input');
+    pathInput.type = 'text';
+    pathInput.className = 'proj-input proj-ed-path-inp';
+    pathInput.dir = 'ltr';
+    pathInput.value = proj.path || '';
+    pathInput.placeholder = 'Folder path on this PC';
+    pathInput.setAttribute('aria-label', 'Project folder path');
+
+    const savePathBtn = h('button', 'proj-btn-sec proj-ed-path-save', 'Save');
+    savePathBtn.type = 'button';
+
+    const pathRow = h('div', 'proj-ed-path-row', pathInput, savePathBtn);
+
+    const favBtn = h('button', 'proj-ed-chip' + (proj.added ? ' on' : ''), proj.added ? '★ Favorited' : '☆ Favorite');
+    favBtn.type = 'button';
+
+    const autoBtn = h('button', 'proj-ed-chip', 'Auto icon');
+    autoBtn.type = 'button';
+
+    const uploadInp = document.createElement('input');
+    uploadInp.type = 'file';
+    uploadInp.accept = 'image/*';
+    uploadInp.hidden = true;
+    const uploadBtn = h('button', 'proj-ed-chip', 'Upload photo');
+    uploadBtn.type = 'button';
+    uploadBtn.addEventListener('click', (e) => { e.stopPropagation(); uploadInp.click(); });
+
+    const removeBtn = h('button', 'proj-ed-chip danger', 'Remove');
+    removeBtn.type = 'button';
+    removeBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      removeBtn.disabled = true;
+      const ok = await removeProject(proj);
+      removeBtn.disabled = false;
+      if (ok) closeEditor();
+    });
+
+    const chips = h('div', 'proj-ed-chips', favBtn, autoBtn, uploadBtn, removeBtn, uploadInp);
+    const edStatus = h('div', 'shortcut-winapps-status');
+
+    const topCard = h('div', 'proj-ed-top', previewWrap, h('div', 'proj-ed-fields', nameRow, pathRow, chips));
+    const galleryWrap = h('div', 'proj-ed-gallery', h('div', 'shortcut-winapps-empty', 'Scanning project icons & photos…'));
+
+    editorView.replaceChildren(edHead, topCard, edStatus, galleryWrap);
+
+    const refreshPreview = () => {
+      previewWrap.replaceChildren(createProjectIcon(proj, 'proj-tile-ico proj-ed-ico'));
+    };
+
+    const applyEdit = async (payload, okMsg) => {
+      edStatus.textContent = '';
+      try {
+        const r = await fetch(API + '/shortcuts/project-edit', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: proj.id, ...payload }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Could not save changes.');
+        const prevPath = String(proj.path || '').toLowerCase();
+        if (d.id) proj.id = d.id;
+        if (d.path) proj.path = d.path;
+        if (d.pathChanged) {
+          proj.added = true;
+          proj.removable = true;
+          favBtn.classList.add('on');
+          favBtn.textContent = '★ Favorited';
+        }
+        if (d.name) proj.name = d.name;
+        proj.iconRev = d.iconRev ?? null;
+        // Also sync matching path across both Antigravity & Codex caches
+        for (const tKey of ['antigravity', 'codex']) {
+          for (const item of state.cache[tKey] || []) {
+            if (String(item.path || '').toLowerCase() === prevPath || (d.path && String(item.path || '').toLowerCase() === String(d.path).toLowerCase())) {
+              if (d.pathChanged && tKey === state.tool) {
+                if (d.id) item.id = d.id;
+                if (d.path) item.path = d.path;
+                item.added = true;
+                item.removable = true;
+              }
+              if (d.name) item.name = d.name;
+              item.iconRev = d.iconRev ?? null;
+            }
+          }
+        }
+        nameInput.value = proj.name;
+        pathInput.value = proj.path || '';
+        refreshPreview();
+        toast(okMsg, 'ok');
+        return true;
+      } catch (err) {
+        edStatus.textContent = err.message || 'Could not save changes.';
+        return false;
+      }
+    };
+
+    saveNameBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      saveNameBtn.disabled = true;
+      await applyEdit({ name: nameInput.value.trim() }, 'Saved project name');
+      saveNameBtn.disabled = false;
+    });
+
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); saveNameBtn.click(); }
+    });
+
+    savePathBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      const nextPath = pathInput.value.trim();
+      if (!nextPath) { edStatus.textContent = 'Enter a folder path.'; return; }
+      savePathBtn.disabled = true;
+      const ok = await applyEdit({ path: nextPath }, 'Saved project path');
+      savePathBtn.disabled = false;
+      if (ok && editingProj === proj) loadIcons();
+    });
+
+    pathInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); savePathBtn.click(); }
+    });
+
+    favBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      favBtn.disabled = true;
+      const base = apiBase(state.tool);
+      const op = proj.removable ? 'remove' : 'add';
+      try {
+        const url = op === 'remove'
+          ? API + base + '/remove?id=' + encodeURIComponent(proj.id)
+          : API + base + '/add';
+        const r = await fetch(url, {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: op === 'remove' ? { ...PANEL_HEADERS } : { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+          body: op === 'remove' ? undefined : JSON.stringify({ id: proj.id, path: proj.path, label: proj.name }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Could not update favorite.');
+        proj.added = op === 'add';
+        proj.removable = op === 'add';
+        favBtn.classList.toggle('on', proj.added);
+        favBtn.textContent = proj.added ? '★ Favorited' : '☆ Favorite';
+        toast(proj.added ? 'Favorited ' + proj.name : 'Removed favorite', 'ok');
+      } catch (err) {
+        edStatus.textContent = err.message || 'Could not update favorite.';
+      } finally {
+        favBtn.disabled = false;
+      }
+    });
+
+    autoBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      haptic();
+      autoBtn.disabled = true;
+      const ok = await applyEdit({ iconMode: 'auto' }, 'Reset to automatic icon');
+      autoBtn.disabled = false;
+      if (ok && editingProj === proj) loadIcons();
+    });
+
+    uploadInp.addEventListener('change', async () => {
+      const file = uploadInp.files?.[0];
+      uploadInp.value = '';
+      if (!file) return;
+      uploadBtn.disabled = true;
+      edStatus.textContent = 'Uploading icon…';
+      try {
+        const dataUrl = await compressUploadImage(file);
+        const ok = await applyEdit({ iconMode: 'upload', uploadDataUrl: dataUrl }, 'Updated project icon');
+        if (ok && editingProj === proj) loadIcons();
+      } catch (err) {
+        edStatus.textContent = err.message || 'Could not upload image.';
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+
+    const loadIcons = async () => {
+      try {
+        const d = await api('/shortcuts/project-icons?id=' + encodeURIComponent(proj.id), 'GET', 10000);
+        if (editingProj !== proj) return;
+        const suggested = d.suggested || [];
+        const photos = d.photos || [];
+        let selectedRel = d.selectedRel || null;
+
+        const makeThumb = (item) => {
+          const btn = h('button', 'proj-pic-card' + (selectedRel && selectedRel.toLowerCase() === item.relativePath.toLowerCase() ? ' selected' : ''));
+          btn.type = 'button';
+          btn.title = item.relativePath;
+          const imgBox = h('div', 'proj-pic-box');
+          loadPanelPicture(imgBox, projectRelImageUrl(proj.id, item.relativePath), (img) => {
+            img.className = 'proj-pic-img';
+            img.alt = item.name;
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            imgBox.replaceChildren(img);
+          });
+          const caption = h('span', 'proj-pic-name', item.name);
+          const sub = item.dir ? h('span', 'proj-pic-dir', item.dir) : null;
+          btn.append(imgBox, caption, ...(sub ? [sub] : []));
+          btn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            haptic();
+            btn.disabled = true;
+            const ok = await applyEdit({ iconMode: 'file', relativePath: item.relativePath }, 'Icon updated');
+            btn.disabled = false;
+            if (ok && editingProj === proj) {
+              selectedRel = item.relativePath;
+              for (const el of galleryWrap.querySelectorAll('.proj-pic-card.selected')) el.classList.remove('selected');
+              btn.classList.add('selected');
+            }
+          });
+          return btn;
+        };
+
+        const sections = [];
+        if (suggested.length) {
+          sections.push(
+            h('div', 'proj-ed-sec-head',
+              h('h3', null, 'Suggested Icons'),
+              h('span', 'proj-ed-sec-cnt', String(suggested.length))),
+            h('div', 'proj-pic-grid', ...suggested.map(makeThumb)),
+          );
+        }
+
+        if (photos.length) {
+          const photoFilter = document.createElement('input');
+          photoFilter.type = 'search';
+          photoFilter.className = 'proj-input proj-ed-filter';
+          photoFilter.placeholder = 'Filter project photos…';
+          photoFilter.setAttribute('aria-label', 'Filter project photos');
+
+          const photoGrid = h('div', 'proj-pic-grid');
+          const paintPhotos = () => {
+            const q = photoFilter.value.trim().toLowerCase();
+            const matched = q ? photos.filter((p) => p.relativePath.toLowerCase().includes(q)) : photos;
+            if (!matched.length) {
+              photoGrid.replaceChildren(h('div', 'shortcut-winapps-empty', 'No matching photos.'));
+              return;
+            }
+            photoGrid.replaceChildren(...matched.map(makeThumb));
+          };
+          photoFilter.addEventListener('input', paintPhotos);
+          paintPhotos();
+
+          const photoHeading = suggested.length
+            ? 'All Project Photos'
+            : 'No favicon found — choose from all project photos';
+          sections.push(
+            h('div', 'proj-ed-sec-head',
+              h('h3', null, photoHeading),
+              h('span', 'proj-ed-sec-cnt', String(photos.length))),
+            ...(photos.length > 12 ? [photoFilter] : []),
+            photoGrid,
+          );
+        }
+
+        if (!suggested.length && !photos.length) {
+          sections.push(h('div', 'shortcut-winapps-empty',
+            'No images were found in this project folder. Tap "Upload photo" above to choose one from your device.'));
+        }
+
+        galleryWrap.replaceChildren(...sections);
+      } catch (_) {
+        if (editingProj === proj) {
+          galleryWrap.replaceChildren(h('div', 'shortcut-winapps-empty', 'Could not scan images in this project.'));
+        }
+      }
+    };
+
+    loadIcons();
   };
 
   const render = () => {
@@ -1865,23 +2373,64 @@ function createProjectOpener(opts = {}) {
     const tName = toolName(tool);
     const base = apiBase(tool);
     const listData = state.cache[tool];
-    const q = search.value.trim().toLowerCase();
-    const items = (listData || []).filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.path || '').toLowerCase().includes(q));
+    const q = editable && state.editMode ? search.value.trim().toLowerCase() : '';
+    const items = (listData || [])
+      .filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.path || '').toLowerCase().includes(q))
+      .slice()
+      .sort((a, b) => (b.added ? 1 : 0) - (a.added ? 1 : 0) || a.name.localeCompare(b.name));
+    countEl.textContent = listData ? String(items.length) : '';
     if (!state.exeFound[tool] && listData !== null) {
       status.textContent = `${tName} executable was not found on this PC.`;
     }
     if (!items.length) {
-      list.replaceChildren(h('div', 'shortcut-winapps-empty',
-        listData ? 'No matching recent folders. Use + Path to enter one.' : `Loading ${tName} projects…`));
+      grid.replaceChildren(h('div', 'shortcut-winapps-empty proj-grid-empty',
+        listData
+          ? (editable ? 'No matching folders. Tap Edit → + Path to add one.' : 'No recent projects found.')
+          : `Loading ${tName} projects…`));
       return;
     }
-    const rows = items.map((proj) => {
-      const launch = h('button', 'proj-btn-open', 'Open');
-      launch.type = 'button';
-      launch.setAttribute('aria-label', `Open ${proj.name} in ${tName}`);
-      launch.addEventListener('click', async () => {
+
+    const inEdit = editable && state.editMode;
+    const tiles = items.map((proj) => {
+      let opening = false;
+      const tile = h('button', 'proj-tile' + (proj.added ? ' is-fav' : '') + (inEdit ? ' is-edit' : ''));
+      tile.type = 'button';
+      tile.title = proj.path || proj.name;
+      tile.setAttribute('aria-label', inEdit ? `Edit ${proj.name}` : `Open ${proj.name} in ${tName}`);
+
+      const iconEl = createProjectIcon(proj, 'proj-tile-ico');
+      const nameEl = h('span', 'proj-tile-name', proj.name);
+      const badge = inEdit
+        ? h('span', 'proj-tile-badge edit', '✎')
+        : (proj.added ? h('span', 'proj-tile-badge fav', '★') : null);
+      const rmCorner = inEdit ? h('span', 'proj-tile-remove', '✕') : null;
+      if (rmCorner) {
+        rmCorner.setAttribute('role', 'button');
+        rmCorner.setAttribute('aria-label', `Remove ${proj.name}`);
+        rmCorner.title = `Remove ${proj.name}`;
+        rmCorner.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          haptic();
+          tile.disabled = true;
+          const ok = await removeProject(proj);
+          if (ok) render();
+          else tile.disabled = false;
+        });
+      }
+
+      tile.append(...(rmCorner ? [rmCorner] : []), ...(badge ? [badge] : []), iconEl, nameEl);
+
+      tile.addEventListener('click', async (e) => {
+        e.stopPropagation();
         haptic();
-        launch.disabled = true;
+        if (inEdit) {
+          openEditor(proj);
+          return;
+        }
+        if (opening) return;
+        opening = true;
+        tile.disabled = true;
         try {
           const r = await fetch(API + base + '/open', {
             method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -1892,56 +2441,19 @@ function createProjectOpener(opts = {}) {
           if (!r.ok) throw new Error(d.error || 'Could not open project.');
           toast(`Opening ${proj.name} in ${tName}`, 'ok');
           if (opts.onOpen) opts.onOpen(proj, tool);
-        } catch (e) {
-          toast(e.message || 'Could not open ' + proj.name, 'err');
+        } catch (err) {
+          toast(err.message || 'Could not open ' + proj.name, 'err');
         } finally {
-          launch.disabled = false;
+          opening = false;
+          tile.disabled = false;
         }
       });
 
-      const kids = [h('div', 'proj-info',
-        h('span', 'proj-name', proj.name),
-        h('span', 'proj-path', proj.path || '')), launch];
-
-      if (allowPin) {
-        const pinLabel = proj.removable ? 'Unpin' : proj.added ? 'Pinned' : 'Pin';
-        const pinText = proj.removable ? '✕' : proj.added ? '✓' : '+';
-        const pinBtn = h('button', 'proj-btn-pin' + (proj.removable ? ' remove' : proj.added ? ' added' : ''), pinText);
-        pinBtn.type = 'button';
-        pinBtn.title = proj.removable ? 'Remove shortcut' : proj.added ? 'Already in Shortcuts' : 'Add to Shortcuts';
-        pinBtn.setAttribute('aria-label', `${pinLabel} ${proj.name}`);
-        pinBtn.disabled = proj.added && !proj.removable;
-        pinBtn.addEventListener('click', async () => {
-          haptic();
-          status.textContent = '';
-          pinBtn.disabled = true;
-          const op = proj.removable ? 'remove' : 'add';
-          try {
-            const url = op === 'remove'
-              ? API + base + '/remove?id=' + encodeURIComponent(proj.id)
-              : API + base + '/add';
-            const r = await fetch(url, {
-              method: 'POST', credentials: 'same-origin', cache: 'no-store',
-              headers: op === 'remove' ? { ...PANEL_HEADERS } : { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
-              body: op === 'remove' ? undefined : JSON.stringify({ id: proj.id, path: proj.path, label: proj.name }),
-            });
-            const d = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(d.error || 'Could not update project shortcut.');
-            if (op === 'add') { proj.added = true; proj.removable = true; toast('Pinned ' + proj.name, 'ok'); }
-            else { proj.added = false; proj.removable = false; toast('Unpinned ' + proj.name, 'ok'); }
-            render();
-          } catch (e) {
-            status.textContent = e.message || 'Could not update project shortcut.';
-            render();
-          }
-        });
-        kids.push(pinBtn);
-      }
-
-      return h('div', 'proj-row', ...kids);
+      return tile;
     });
-    list.replaceChildren(...rows);
-    if (state.scrollTop) list.scrollTop = state.scrollTop;
+
+    grid.replaceChildren(...tiles);
+    if (state.scrollTop) grid.scrollTop = state.scrollTop;
   };
 
   const load = async (tool = state.tool) => {
@@ -1949,14 +2461,15 @@ function createProjectOpener(opts = {}) {
     state.loading[tool] = true;
     status.textContent = '';
     const tName = toolName(tool);
-    if (!state.cache[tool]) list.replaceChildren(h('div', 'shortcut-winapps-empty', `Loading ${tName} projects…`));
+    if (!state.cache[tool]) grid.replaceChildren(h('div', 'shortcut-winapps-empty proj-grid-empty', `Loading ${tName} projects…`));
     try {
       const d = await api(apiBase(tool), 'GET', 8000);
       if (!d.supported) {
-        if (state.tool === tool) list.replaceChildren(h('div', 'shortcut-winapps-empty', `${tName} project opening is only available on Windows PCs.`));
+        if (state.tool === tool) grid.replaceChildren(h('div', 'shortcut-winapps-empty proj-grid-empty', `${tName} project opening is only available on Windows PCs.`));
         return;
       }
       state.exeFound[tool] = d.ideFound !== false;
+      state.hiddenCount = typeof d.hiddenCount === 'number' ? d.hiddenCount : 0;
       state.cache[tool] = d.projects || [];
       if (state.tool === tool) render();
     } catch (_) {
@@ -1965,19 +2478,20 @@ function createProjectOpener(opts = {}) {
         const retry = h('button', 'shortcut-add-btn', 'Retry');
         retry.type = 'button';
         retry.addEventListener('click', () => load(tool));
-        list.replaceChildren(h('div', 'shortcut-winapps-empty', retry));
+        grid.replaceChildren(h('div', 'shortcut-winapps-empty proj-grid-empty', retry));
       }
     } finally {
       state.loading[tool] = false;
     }
   };
 
-  list.addEventListener('scroll', () => { state.scrollTop = list.scrollTop; }, { passive: true });
+  grid.addEventListener('scroll', () => { state.scrollTop = grid.scrollTop; }, { passive: true });
   search.addEventListener('input', render);
   customPathInp.addEventListener('input', () => { state.customPath = customPathInp.value; });
   customLabelInp.addEventListener('input', () => { state.customLabel = customLabelInp.value; });
 
-  customOpenBtn.addEventListener('click', async () => {
+  customOpenBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
     const folder = customPathInp.value.trim();
     status.textContent = '';
     if (!folder) { status.textContent = 'Enter a folder path first.'; customPathInp.focus(); return; }
@@ -1994,45 +2508,43 @@ function createProjectOpener(opts = {}) {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Could not open folder.');
       toast(`Opening in ${tName}`, 'ok');
-      if (opts.onOpen) opts.onOpen({ name: folder.split(/[\\/]/).filter(Boolean).pop() || folder, path: folder }, tool);
-    } catch (e) {
-      status.textContent = e.message || 'Could not open folder.';
+    } catch (err) {
+      status.textContent = err.message || 'Could not open folder.';
     } finally {
       customOpenBtn.disabled = false;
     }
   });
 
-  if (customAddBtn) {
-    customAddBtn.addEventListener('click', async () => {
-      const folder = customPathInp.value.trim();
-      const label = customLabelInp.value.trim();
-      const tool = state.tool;
-      status.textContent = '';
-      if (!folder) { status.textContent = 'Enter a folder path first.'; customPathInp.focus(); return; }
-      haptic();
-      customAddBtn.disabled = true;
-      try {
-        const r = await fetch(API + apiBase(tool) + '/add', {
-          method: 'POST', credentials: 'same-origin', cache: 'no-store',
-          headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: folder, label: label || undefined }),
-        });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.error || 'Could not add project shortcut.');
-        customPathInp.value = '';
-        customLabelInp.value = '';
-        state.customPath = '';
-        state.customLabel = '';
-        toast('Added ' + (d.name || 'project'), 'ok');
-        state.cache[tool] = null;
-        load(tool);
-      } catch (e) {
-        status.textContent = e.message || 'Could not add project shortcut.';
-      } finally {
-        customAddBtn.disabled = false;
-      }
-    });
-  }
+  customAddBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const folder = customPathInp.value.trim();
+    const label = customLabelInp.value.trim();
+    const tool = state.tool;
+    status.textContent = '';
+    if (!folder) { status.textContent = 'Enter a folder path first.'; customPathInp.focus(); return; }
+    haptic();
+    customAddBtn.disabled = true;
+    try {
+      const r = await fetch(API + apiBase(tool) + '/add', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { ...PANEL_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: folder, label: label || undefined }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Could not save project.');
+      customPathInp.value = '';
+      customLabelInp.value = '';
+      state.customPath = '';
+      state.customLabel = '';
+      toast('Saved ' + (d.name || 'project'), 'ok');
+      state.cache[tool] = null;
+      load(tool);
+    } catch (err) {
+      status.textContent = err.message || 'Could not save project.';
+    } finally {
+      customAddBtn.disabled = false;
+    }
+  });
 
   return {
     el: root,
@@ -2040,18 +2552,30 @@ function createProjectOpener(opts = {}) {
       syncTabs();
       if (state.cache[tool]) render();
       load(tool);
-      if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) search.focus();
-    },
-    clearSearch() {
-      search.value = '';
-      state.query = '';
-      state.scrollTop = 0;
     },
     render,
     load,
-    focusSearch: () => search.focus(),
   };
 }
+
+W['project-opener'] = {
+  needs: [],
+  icon: '📂',
+  create(box, { o }) {
+    const opener = createProjectOpener({
+      title: o?.title || 'Open Project',
+    });
+    box.append(opener.el);
+    opener.open();
+    return {
+      update() {
+        if (!sharedProjectState.cache[sharedProjectState.tool] && !sharedProjectState.loading[sharedProjectState.tool]) {
+          opener.load();
+        }
+      },
+    };
+  },
+};
 
 W.sessions = {
   needs: ['work', 'tick'],
@@ -2069,14 +2593,9 @@ W.sessions = {
     // green, which is also the colour a fresh span would carry — a comparison against the DOM would skip that write.
     let painted = null;
     const sum = h('span', 'w-sum');
-    const projBtn = h('button', 'agent-new-btn sess-proj-btn', 'Projects');
-    projBtn.type = 'button';
-    projBtn.title = 'Open a folder in Antigravity or Codex';
-    projBtn.setAttribute('aria-expanded', 'false');
     const composeBtn = h('button', 'agent-new-btn', '+ Prompt');
     composeBtn.type = 'button';
-    const headActions = h('div', 'sess-head-actions', projBtn, composeBtn);
-    const head = h('div', 'w-head', h('span', 's-label', t('w.sessions')), light, sum, headActions);
+    const head = h('div', 'w-head', h('span', 's-label', t('w.sessions')), light, sum, composeBtn);
     const sendAgentPrompt = async (payload) => {
       const r = await fetch(API + '/work/prompt', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -2332,40 +2851,15 @@ W.sessions = {
     });
     const inlineWrap = h('div', 'agent-compose-wrap', inlineComposer.el);
     inlineWrap.hidden = true;
-    const projOpener = createProjectOpener({ allowPin: true, compact: true });
-    const projWrap = h('div', 'sess-proj-wrap', projOpener.el);
-    projWrap.hidden = true;
-    const syncProjBtn = () => {
-      const open = !projWrap.hidden;
-      projBtn.setAttribute('aria-expanded', String(open));
-      projBtn.textContent = open ? 'Close' : 'Projects';
-    };
     composeBtn.setAttribute('aria-expanded', 'false');
     composeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       haptic();
       const willOpen = inlineWrap.hidden;
-      if (willOpen && !projWrap.hidden) {
-        projWrap.hidden = true;
-        syncProjBtn();
-      }
       inlineWrap.hidden = !willOpen;
       composeBtn.setAttribute('aria-expanded', String(willOpen));
       if (willOpen) inlineComposer.focus();
       else inlineComposer.stop();
-    });
-    projBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      haptic();
-      const willOpen = projWrap.hidden;
-      if (willOpen && !inlineWrap.hidden) {
-        inlineWrap.hidden = true;
-        composeBtn.setAttribute('aria-expanded', 'false');
-        inlineComposer.stop();
-      }
-      projWrap.hidden = !willOpen;
-      syncProjBtn();
-      if (willOpen) projOpener.open();
     });
     // Grid (the default): as many sessions side by side as fit; List: one per row, with room for the whole title (#1147)
     // Summary (#1580): how many run, are finished and need input; then by name only the last two
@@ -2408,7 +2902,7 @@ W.sessions = {
     const shortNum = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
     const todayStat = (label, ...values) => h('div', 'wb-t-item',
       h('strong', null, ...values), h('span', null, label));
-    const listView = h('div', 'sess-list-view', head, inlineWrap, projWrap, wbFilter, todayCard, ...(counters ? [h('div', 's-counts', ...Object.values(counters).map((c) => c.cell))] : []), list);
+    const listView = h('div', 'sess-list-view', head, inlineWrap, wbFilter, todayCard, ...(counters ? [h('div', 's-counts', ...Object.values(counters).map((c) => c.cell))] : []), list);
     const detailView = h('div', 'sess-detail-view');
     detailView.hidden = true;
     box.append(listView, detailView);
@@ -3981,46 +4475,25 @@ function isPcControl(shortcut) {
   return shortcut.isControl ?? (shortcut.toggle || shortcut.cycle || legacyControls.test(shortcut.id));
 }
 
-const winAppPickerState = { open: false, mode: 'apps', projectTool: 'antigravity', query: '', customPath: '', customLabel: '', scrollTop: 0 };
+const isProjectShortcut = (s) => /^(agyproj|codexproj)-/i.test(s?.id || '');
+const winAppPickerState = { open: false, query: '', scrollTop: 0 };
 
 function showShortcutDashboard(box, list) {
-  const apps = list.filter(s => !isPcControl(s));
-  const controls = list.filter(isPcControl);
+  const visible = list.filter((s) => !isProjectShortcut(s));
+  const apps = visible.filter((s) => !isPcControl(s));
+  const controls = visible.filter(isPcControl);
   const nav = () => h('button', 'shortcut-rail-nav');
   const previous = nav(), next = nav();
   previous.textContent = '‹'; next.textContent = '›';
   previous.setAttribute('aria-label', tp('Previous apps'));
   next.setAttribute('aria-label', tp('More apps'));
 
-  const addBtn = h('button', 'shortcut-add-btn', winAppPickerState.open && winAppPickerState.mode === 'apps' ? 'Done' : '+ Add app');
+  const addBtn = h('button', 'shortcut-add-btn', winAppPickerState.open ? 'Done' : '+ Add app');
   addBtn.type = 'button';
-  addBtn.setAttribute('aria-expanded', String(winAppPickerState.open && winAppPickerState.mode === 'apps'));
-  const projBtn = h('button', 'shortcut-add-btn', winAppPickerState.open && winAppPickerState.mode === 'projects' ? 'Done' : '+ Project');
-  projBtn.type = 'button';
-  projBtn.title = 'Open or pin an Antigravity or Codex project folder';
-  projBtn.setAttribute('aria-expanded', String(winAppPickerState.open && winAppPickerState.mode === 'projects'));
+  addBtn.setAttribute('aria-expanded', String(winAppPickerState.open));
 
   const picker = h('div', 'shortcut-winapps-picker');
-  picker.hidden = !(winAppPickerState.open && winAppPickerState.mode === 'apps');
-
-  const dashProjState = {
-    get tool() { return winAppPickerState.projectTool; },
-    set tool(v) { winAppPickerState.projectTool = v; },
-    get query() { return winAppPickerState.query; },
-    set query(v) { winAppPickerState.query = v; },
-    get customPath() { return winAppPickerState.customPath; },
-    set customPath(v) { winAppPickerState.customPath = v; },
-    get customLabel() { return winAppPickerState.customLabel; },
-    set customLabel(v) { winAppPickerState.customLabel = v; },
-    get scrollTop() { return winAppPickerState.scrollTop; },
-    set scrollTop(v) { winAppPickerState.scrollTop = v; },
-    cache: sharedProjectState.cache,
-    exeFound: sharedProjectState.exeFound,
-    loading: sharedProjectState.loading,
-  };
-  const projOpener = createProjectOpener({ allowPin: true, state: dashProjState });
-  projOpener.el.classList.add('shortcut-winapps-picker');
-  projOpener.el.hidden = !(winAppPickerState.open && winAppPickerState.mode === 'projects');
+  picker.hidden = !winAppPickerState.open;
 
   const search = document.createElement('input');
   search.type = 'search';
@@ -4102,7 +4575,7 @@ function showShortcutDashboard(box, list) {
         return;
       }
       winApps = d.apps || [];
-      if (winAppPickerState.mode === 'apps') renderAppsPicker();
+      renderAppsPicker();
     } catch (_) {
       pickerStatus.textContent = 'Could not load installed Windows apps.';
       const retry = h('button', 'shortcut-add-btn', 'Retry');
@@ -4119,11 +4592,10 @@ function showShortcutDashboard(box, list) {
   const rail = h('div', 'shortcut-apps-rail', ...apps.map(keyButton));
   rail.setAttribute('role', 'region');
   rail.setAttribute('aria-label', tp('Apps'));
-  const headTools = h('div', 'shortcut-rail-tools', projBtn, addBtn, apps.length ? previous : null, apps.length ? next : null);
+  const headTools = h('div', 'shortcut-rail-tools', addBtn, apps.length ? previous : null, apps.length ? next : null);
   const appsShelf = h('section', 'shortcut-shelf shortcut-apps-shelf',
     h('header', 'shortcut-shelf-head', h('h2', null, tp('Apps')), headTools),
     picker,
-    projOpener.el,
     apps.length ? rail : h('div', 'empty', tp('Add app shortcuts with + Add app.')));
   const controlsShelf = h('section', 'shortcut-shelf shortcut-controls-shelf',
     h('header', 'shortcut-shelf-head', h('h2', null, tp('PC controls'))),
@@ -4132,47 +4604,32 @@ function showShortcutDashboard(box, list) {
   const panels = h('div', 'shortcut-dashboard' + (winAppPickerState.open ? ' picker-open' : ''), appsShelf, controlsShelf);
   const syncPickerLayout = () => {
     const isOpen = winAppPickerState.open;
-    const isProj = isOpen && winAppPickerState.mode === 'projects';
-    const isApps = isOpen && winAppPickerState.mode === 'apps';
     panels.classList.toggle('picker-open', isOpen);
-    picker.hidden = !isApps;
-    projOpener.el.hidden = !isProj;
-    addBtn.setAttribute('aria-expanded', String(isApps));
-    addBtn.textContent = isApps ? 'Done' : '+ Add app';
-    projBtn.setAttribute('aria-expanded', String(isProj));
-    projBtn.textContent = isProj ? 'Done' : '+ Project';
+    picker.hidden = !isOpen;
+    addBtn.setAttribute('aria-expanded', String(isOpen));
+    addBtn.textContent = isOpen ? 'Done' : '+ Add app';
   };
-  const toggleMode = (mode) => {
+  addBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     haptic();
-    if (winAppPickerState.open && winAppPickerState.mode === mode) {
+    if (winAppPickerState.open) {
       winAppPickerState.open = false;
       winAppPickerState.query = '';
       winAppPickerState.scrollTop = 0;
       search.value = '';
-      projOpener.clearSearch();
     } else {
       winAppPickerState.open = true;
-      winAppPickerState.mode = mode;
       winAppPickerState.scrollTop = 0;
       pickerStatus.textContent = '';
     }
     syncPickerLayout();
     if (winAppPickerState.open) {
-      if (winAppPickerState.mode === 'projects') {
-        projOpener.open(winAppPickerState.projectTool);
-      } else {
-        if (winApps) renderAppsPicker();
-        loadWinApps();
-        if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) search.focus();
-      }
+      if (winApps) renderAppsPicker();
+      loadWinApps();
+      if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) search.focus();
     }
-  };
-  addBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMode('apps'); });
-  projBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMode('projects'); });
-  if (winAppPickerState.open) {
-    if (winAppPickerState.mode === 'projects') projOpener.open(winAppPickerState.projectTool);
-    else loadWinApps();
-  }
+  });
+  if (winAppPickerState.open) loadWinApps();
   box.append(panels);
   if (apps.length) {
     const syncNav = () => {
@@ -4208,7 +4665,7 @@ W.shortcuts = {
   create(box, { o, page }) {
     const all = cfg.shortcuts || [];
     const ids = Array.isArray(o.ids) && o.ids.length ? o.ids : null;
-    const list = ids ? ids.map((id) => all.find((s) => s.id === id)).filter(Boolean) : all;
+    const list = ids ? ids.map((id) => all.find((s) => s.id === id)).filter(Boolean) : all.filter((s) => !isProjectShortcut(s));
     if (isShortcutDashboard(page)) return showShortcutDashboard(box, list);
     if (!list.length) {
       box.append(h('div', 'empty', all.length ? t('w.shortcutsMissing') : t('w.shortcutsWait')));

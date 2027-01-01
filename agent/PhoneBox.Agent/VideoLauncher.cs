@@ -146,13 +146,13 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
         var ts = TimeSpan.FromSeconds(posSec);
         var hhmmss = $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}";
 
-        return (app ?? "").Trim() switch
+        return (app ?? "").Trim().ToLowerInvariant() switch
         {
-            "VLC" => ("vlc.exe", [$"--start-time={posSec}", clean]),
-            "mpv" => ("mpv.exe", [$"--start={posSec}", clean]),
-            "MPC-HC" => ("mpc-hc64.exe", [clean, "/start", posMs.ToString()]),
-            "MPC-BE" => ("mpc-be64.exe", [clean, "/start", posMs.ToString()]),
-            "PotPlayer" => ("PotPlayerMini64.exe", [clean, $"/seek={hhmmss}"]),
+            "vlc" or "vlc.exe" => ("vlc.exe", [$"--start-time={posSec}", clean]),
+            "mpv" or "mpv.exe" => ("mpv.exe", [$"--start={posSec}", clean]),
+            "mpc-hc" or "mpc-hc64.exe" or "mpc-hc.exe" => ("mpc-hc64.exe", [clean, "/start", posMs.ToString()]),
+            "mpc-be" or "mpc-be64.exe" or "mpc-be.exe" => ("mpc-be64.exe", [clean, "/start", posMs.ToString()]),
+            "potplayer" or "potplayermini64.exe" or "potplayermini.exe" => ("PotPlayerMini64.exe", [clean, $"/seek={hhmmss}"]),
             _ => null,
         };
     }
@@ -161,6 +161,27 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
     {
         try { return BlockedExtensions.Contains(Path.GetExtension(path.Trim().Trim('"'))); }
         catch { return true; }
+    }
+
+    /// <summary>
+    /// Priority order of local video players to try when opening a local video file.
+    /// Always prefers mpv first as the main local player, then the recorded app (if different), then fallbacks.
+    /// </summary>
+    internal static IReadOnlyList<string> LocalPlayerPriority(string? entryApp)
+    {
+        var preferred = new List<string>(6) { "mpv" };
+        if (!string.IsNullOrWhiteSpace(entryApp))
+        {
+            var trimmed = entryApp.Trim();
+            if (!preferred.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                preferred.Add(trimmed);
+        }
+        foreach (var fallback in new[] { "VLC", "MPC-HC", "MPC-BE", "PotPlayer" })
+        {
+            if (!preferred.Contains(fallback, StringComparer.OrdinalIgnoreCase))
+                preferred.Add(fallback);
+        }
+        return preferred;
     }
 
     public LaunchResult Open(VideoProgressStore.Entry entry, bool fromStart = false)
@@ -214,13 +235,7 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
         }
 
 #if WINDOWS
-        var preferred = new List<string>(6);
-        if (!string.IsNullOrWhiteSpace(entry.App)) preferred.Add(entry.App.Trim());
-        foreach (var fallback in new[] { "VLC", "mpv", "MPC-HC", "MPC-BE", "PotPlayer" })
-        {
-            if (!preferred.Contains(fallback, StringComparer.OrdinalIgnoreCase))
-                preferred.Add(fallback);
-        }
+        var preferred = LocalPlayerPriority(entry.App);
 
         foreach (var app in preferred)
         {
@@ -233,6 +248,9 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             try
             {
                 var psi = new ProcessStartInfo(exePath) { UseShellExecute = false };
+                var dir = Path.GetDirectoryName(raw);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    psi.WorkingDirectory = dir;
                 foreach (var a in s.Args) psi.ArgumentList.Add(a);
                 Process.Start(psi);
                 return new LaunchResult(true, Target: raw, PosMs: targetPosMs, Method: s.ExeName);
@@ -261,13 +279,13 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
     {
         if (string.IsNullOrWhiteSpace(filePath) || IsBlockedFile(filePath) || !VideoSourceResolver.HasVideoExtension(filePath)) return null;
         var clean = filePath.Trim().Trim('"');
-        return (app ?? "").Trim() switch
+        return (app ?? "").Trim().ToLowerInvariant() switch
         {
-            "VLC" => ("vlc.exe", [clean]),
-            "mpv" => ("mpv.exe", [clean]),
-            "MPC-HC" => ("mpc-hc64.exe", [clean]),
-            "MPC-BE" => ("mpc-be64.exe", [clean]),
-            "PotPlayer" => ("PotPlayerMini64.exe", [clean]),
+            "vlc" or "vlc.exe" => ("vlc.exe", [clean]),
+            "mpv" or "mpv.exe" => ("mpv.exe", [clean]),
+            "mpc-hc" or "mpc-hc64.exe" or "mpc-hc.exe" => ("mpc-hc64.exe", [clean]),
+            "mpc-be" or "mpc-be64.exe" or "mpc-be.exe" => ("mpc-be64.exe", [clean]),
+            "potplayer" or "potplayermini64.exe" or "potplayermini.exe" => ("PotPlayerMini64.exe", [clean]),
             _ => null,
         };
     }
@@ -291,7 +309,7 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             catch { }
         }
 
-        // 1b. Applications\{exeName}\shell\open\command (HKCU then HKLM) for portable/user-registered players.
+        // 1b. Applications\{exeName}\shell\open\command (HKCU, HKLM, HKCR) for portable/user-registered players.
         foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
         {
             try
@@ -302,14 +320,29 @@ public sealed class VideoLauncher(VideoProgressStore progress, ILogger<VideoLaun
             }
             catch { }
         }
+        try
+        {
+            using var k = Registry.ClassesRoot.OpenSubKey($@"Applications\{exeName}\shell\open\command");
+            var exe = ExtractExeFromCommand(k?.GetValue("") as string);
+            if (exe is not null && File.Exists(exe)) return exe;
+        }
+        catch { }
 
-        // 2. Standard Program Files locations.
+        // 2. Standard Program Files and user install locations.
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var pfx86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[] candidates = exeName.ToLowerInvariant() switch
         {
             "vlc.exe" => [Path.Combine(pf, "VideoLAN", "VLC", "vlc.exe"), Path.Combine(pfx86, "VideoLAN", "VLC", "vlc.exe")],
-            "mpv.exe" => [Path.Combine(pf, "mpv", "mpv.exe"), Path.Combine(pfx86, "mpv", "mpv.exe")],
+            "mpv.exe" => [
+                Path.Combine(pf, "mpv", "mpv.exe"),
+                Path.Combine(pfx86, "mpv", "mpv.exe"),
+                Path.Combine(localApp, "Programs", "mpv", "mpv.exe"),
+                Path.Combine(localApp, "Microsoft", "WinGet", "Links", "mpv.exe"),
+                Path.Combine(userProfile, "scoop", "apps", "mpv", "current", "mpv.exe"),
+            ],
             "mpc-hc64.exe" => [Path.Combine(pf, "MPC-HC", "mpc-hc64.exe"), Path.Combine(pfx86, "MPC-HC", "mpc-hc.exe")],
             "mpc-be64.exe" => [Path.Combine(pf, "MPC-BE x64", "mpc-be64.exe"), Path.Combine(pf, "MPC-BE", "mpc-be64.exe"), Path.Combine(pfx86, "MPC-BE", "mpc-be.exe")],
             "potplayermini64.exe" => [Path.Combine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"), Path.Combine(pfx86, "DAUM", "PotPlayer", "PotPlayerMini.exe")],

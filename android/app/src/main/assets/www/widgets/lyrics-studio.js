@@ -448,13 +448,21 @@ function videoLayer(parent, before, caption, onChange) {
   const sides = [sideL, sideR];
   // Some WebViews release the video surface on pause. Hold a display-only
   // copy above it until the first playing event, including in three-panel mode.
-  const stills = [video, ...sides].map(source => {
+  const mkFreeze = (source) => {
     const frame = document.createElement('canvas');
     frame.className = source.className + ' ly-freeze';
     frame.hidden = true;
     frame.setAttribute('aria-hidden', 'true');
     return frame;
-  });
+  };
+  const freezeMain = mkFreeze(video);
+  const freezeL = mkFreeze(sideL);
+  const freezeR = mkFreeze(sideR);
+  const stills = [freezeMain, freezeL, freezeR];
+  const slotL = h('div', 'ly-video-slot ly-video-slot-side ly-video-slot-l', sideL, freezeL);
+  const slotMain = h('div', 'ly-video-slot ly-video-slot-main', video, freezeMain);
+  const slotR = h('div', 'ly-video-slot ly-video-slot-side ly-video-slot-r', sideR, freezeR);
+  const videoStage = h('div', 'ly-video-stage', slotL, slotMain, slotR);
   function holdFrame() {
     if (video.readyState < 2 || !video.videoWidth) return;
     stills.forEach((frame, i) => {
@@ -479,10 +487,7 @@ function videoLayer(parent, before, caption, onChange) {
   cover.alt = '';
   cover.hidden = true;
   parent.insertBefore(cover, before);
-  parent.insertBefore(sideL, before);
-  parent.insertBefore(video, before);
-  parent.insertBefore(sideR, before);
-  for (const frame of stills) parent.insertBefore(frame, before);
+  parent.insertBefore(videoStage, before);
   let key = '', generation = 0, enabled = false, triptych = false, visible = true, speed = 'medium', disposed = false;
   let pending = false, failed = false, timer, retries = 0, lastHasVideo = false;
   const note = text => { if (caption && caption.textContent !== text) caption.textContent = text; };

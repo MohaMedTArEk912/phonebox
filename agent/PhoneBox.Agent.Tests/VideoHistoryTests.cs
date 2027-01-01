@@ -216,6 +216,26 @@ public sealed class VideoHistoryTests : IDisposable
         Assert.Null(VideoLauncher.BuildLocalPlayerArgs(@"C:\Temp\payload.js", "VLC", 10_000));
     }
 
+    [Fact]
+    public void Launcher_LocalPlayerPriority_PrefersMpvFirst()
+    {
+        var fromVlc = VideoLauncher.LocalPlayerPriority("VLC");
+        Assert.Equal("mpv", fromVlc[0]);
+        Assert.Equal("VLC", fromVlc[1]);
+
+        var fromTelegram = VideoLauncher.LocalPlayerPriority("Telegram");
+        Assert.Equal("mpv", fromTelegram[0]);
+        Assert.Equal("Telegram", fromTelegram[1]);
+        Assert.Contains("VLC", fromTelegram);
+
+        var fromMpv = VideoLauncher.LocalPlayerPriority("mpv");
+        Assert.Equal("mpv", fromMpv[0]);
+        Assert.Equal(1, fromMpv.Count(p => string.Equals(p, "mpv", StringComparison.OrdinalIgnoreCase)));
+
+        var fromNull = VideoLauncher.LocalPlayerPriority(null);
+        Assert.Equal("mpv", fromNull[0]);
+    }
+
     [Theory]
     [InlineData("youtube.com/watch?v=abc123", "https://youtube.com/watch?v=abc123")]
     [InlineData("https://vimeo.com/12345", "https://vimeo.com/12345")]

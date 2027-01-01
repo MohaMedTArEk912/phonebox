@@ -200,6 +200,11 @@ public static class Lan
         || path.StartsWithSegments("/api/shortcuts/windows-apps")
         || path.StartsWithSegments("/api/shortcuts/antigravity-projects")
         || path.StartsWithSegments("/api/shortcuts/codex-projects")
+        || path == "/api/shortcuts/project-favicon"
+        || path == "/api/shortcuts/project-icons"
+        || path == "/api/shortcuts/project-edit"
+        || path == "/api/shortcuts/project-remove"
+        || path == "/api/shortcuts/project-restore"
         || path == "/api/controls/plex/state" || path.StartsWithSegments("/api/controls/plex/action")
         || path == "/api/controls/state" || path == "/api/controls/levels" || path == "/api/controls/listen" || path.StartsWithSegments("/api/controls/radio-logo") || path.StartsWithSegments("/api/controls/command") || path.StartsWithSegments("/api/controls/obs")
         || path.StartsWithSegments("/api/state") || path.StartsWithSegments("/api/config") || path.StartsWithSegments("/api/art")

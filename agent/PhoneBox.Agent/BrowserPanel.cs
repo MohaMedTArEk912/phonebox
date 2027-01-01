@@ -78,6 +78,11 @@ public static class BrowserPanel
         || ((path == "/api/shortcuts/antigravity-projects/open" || path == "/api/shortcuts/antigravity-projects/add" || path == "/api/shortcuts/antigravity-projects/remove") && HttpMethods.IsPost(method))
         || (path == "/api/shortcuts/codex-projects" && HttpMethods.IsGet(method))
         || ((path == "/api/shortcuts/codex-projects/open" || path == "/api/shortcuts/codex-projects/add" || path == "/api/shortcuts/codex-projects/remove") && HttpMethods.IsPost(method))
+        || (path == "/api/shortcuts/project-favicon" && HttpMethods.IsGet(method))
+        || (path == "/api/shortcuts/project-icons" && HttpMethods.IsGet(method))
+        || (path == "/api/shortcuts/project-edit" && HttpMethods.IsPost(method))
+        || (path == "/api/shortcuts/project-remove" && HttpMethods.IsPost(method))
+        || (path == "/api/shortcuts/project-restore" && HttpMethods.IsPost(method))
         || IsPushRead(path, method)
         || AllowedForBrowser(path);
 

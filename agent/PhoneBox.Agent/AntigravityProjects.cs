@@ -203,14 +203,17 @@ public static class AntigravityProjects
 
         foreach (var p in ScanRecentFolders(storageFilesOverride))
         {
+            if (ProjectFavicons.IsHidden(p.Path)) continue;
             var isAdded = saved.ContainsKey(p.Id);
+            var defaultName = isAdded && !string.IsNullOrWhiteSpace(saved[p.Id].Label) ? saved[p.Id].Label : p.Name;
             items[p.Id] = new
             {
                 id = p.Id,
-                name = isAdded && !string.IsNullOrWhiteSpace(saved[p.Id].Label) ? saved[p.Id].Label : p.Name,
+                name = ProjectFavicons.GetCustomName(p.Path) ?? defaultName,
                 path = p.Path,
                 added = isAdded,
                 removable = isAdded,
+                iconRev = ProjectFavicons.PeekRevision(p.Path),
             };
             order.Add(p.Id);
         }
@@ -220,13 +223,16 @@ public static class AntigravityProjects
         {
             if (items.ContainsKey(s.Id)) continue;
             var folder = NormalizeFolderPath(s.Cwd) ?? s.Args?.Trim().Trim('"') ?? "";
+            if (ProjectFavicons.IsHidden(folder)) continue;
+            var defaultName = string.IsNullOrWhiteSpace(s.Label) ? FolderLabel(folder) : s.Label;
             items[s.Id] = new
             {
                 id = s.Id,
-                name = string.IsNullOrWhiteSpace(s.Label) ? FolderLabel(folder) : s.Label,
+                name = ProjectFavicons.GetCustomName(folder) ?? defaultName,
                 path = folder,
                 added = true,
                 removable = true,
+                iconRev = ProjectFavicons.PeekRevision(folder),
             };
             order.Add(s.Id);
         }
@@ -235,11 +241,12 @@ public static class AntigravityProjects
         {
             supported = true,
             ideFound = exe is not null,
+            hiddenCount = ProjectFavicons.HiddenCount(),
             projects = order.Select(id => items[id]).ToArray(),
         };
     }
 
-    private static string? ResolveFolderPath(string? id, string? rawPath, AgentConfig cfg)
+    internal static string? ResolveFolderPath(string? id, string? rawPath, AgentConfig cfg)
     {
         if (!string.IsNullOrWhiteSpace(rawPath))
         {
@@ -312,6 +319,7 @@ public static class AntigravityProjects
         if (folder is null)
             return (400, new { error = "Enter an existing folder path on this PC." });
 
+        ProjectFavicons.SetHidden(folder, false);
         var shortcutId = IdForPath(folder);
         var label = string.IsNullOrWhiteSpace(customLabel) ? FolderLabel(folder) : customLabel.Trim();
         if (label.Length > 48) label = label[..48].Trim();

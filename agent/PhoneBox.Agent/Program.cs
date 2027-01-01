@@ -1020,6 +1020,184 @@ app.MapPost("/api/shortcuts/codex-projects/remove", (string id, HttpRequest req,
     return Results.Json(result, statusCode: status);
 });
 
+string? ResolveProjectFolderById(string? id, AgentConfig config)
+{
+    if (string.IsNullOrWhiteSpace(id)) return null;
+    if (id.StartsWith(AntigravityProjects.IdPrefix, StringComparison.OrdinalIgnoreCase))
+        return AntigravityProjects.ResolveFolderPath(id, null, config);
+    if (id.StartsWith(CodexProjects.IdPrefix, StringComparison.OrdinalIgnoreCase))
+        return CodexProjects.ResolveFolderPath(id, null, config);
+    return null;
+}
+
+app.MapGet("/api/shortcuts/project-favicon", (string id, string? v, string? rel, ConfigStore cfg, HttpResponse res) =>
+{
+    var folder = ResolveProjectFolderById(id, cfg.Get());
+    if (folder is null) return Results.NotFound();
+
+    var fav = !string.IsNullOrWhiteSpace(rel)
+        ? ProjectFavicons.ReadRelativeImage(folder, rel)
+        : ProjectFavicons.Read(folder);
+    if (fav is null) return Results.NotFound();
+
+    res.Headers.CacheControl = string.IsNullOrWhiteSpace(rel) && string.Equals(v, fav.Revision, StringComparison.OrdinalIgnoreCase)
+        ? "private, max-age=86400, immutable"
+        : "private, max-age=300";
+    res.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    res.Headers["X-Content-Type-Options"] = "nosniff";
+    return Results.File(fav.Bytes, fav.ContentType);
+});
+
+app.MapGet("/api/shortcuts/project-icons", (string id, ConfigStore cfg) =>
+{
+    var folder = ResolveProjectFolderById(id, cfg.Get());
+    if (folder is null) return Results.NotFound(new { error = "Project folder not found." });
+    var media = ProjectFavicons.ListCandidates(folder);
+    var defaultName = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+    return Results.Json(new
+    {
+        ok = true,
+        id,
+        path = folder,
+        defaultName = string.IsNullOrWhiteSpace(defaultName) ? folder : defaultName,
+        name = media.CustomName ?? (string.IsNullOrWhiteSpace(defaultName) ? folder : defaultName),
+        iconMode = media.IconMode,
+        selectedRel = media.SelectedRelativePath,
+        suggested = media.Suggested,
+        photos = media.Photos,
+    });
+});
+
+app.MapPost("/api/shortcuts/project-edit", async (HttpRequest req, ConfigStore cfg, PushStore push, CancellationToken ct) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    ProjectFavicons.EditRequest? body = null;
+    try { if (req.ContentLength is > 0) body = await req.ReadFromJsonAsync<ProjectFavicons.EditRequest>(ct); }
+    catch (JsonException) { return Results.BadRequest(new { error = "Invalid request." }); }
+    if (body is null || string.IsNullOrWhiteSpace(body.Id))
+        return Results.BadRequest(new { error = "Missing project id." });
+    var oldFolder = ResolveProjectFolderById(body.Id, cfg.Get());
+    if (oldFolder is null)
+        return Results.NotFound(new { error = "Project folder not found." });
+
+    var targetFolder = oldFolder;
+    var effectiveId = body.Id;
+    var pathChanged = false;
+    if (body.Path is not null)
+    {
+        var candidate = AntigravityProjects.NormalizeFolderPath(body.Path);
+        if (candidate is null || !Directory.Exists(candidate))
+            return Results.BadRequest(new { error = "Enter an existing folder path on this PC." });
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(candidate, oldFolder, cmp))
+        {
+            targetFolder = candidate;
+            pathChanged = true;
+            var isCodex = body.Id.StartsWith(CodexProjects.IdPrefix, StringComparison.OrdinalIgnoreCase);
+            var newId = isCodex ? CodexProjects.IdForPath(targetFolder) : AntigravityProjects.IdForPath(targetFolder);
+            effectiveId = newId;
+
+            var config = cfg.Get();
+            var existing = config.Shortcuts.FirstOrDefault(s => string.Equals(s.Id, body.Id, StringComparison.OrdinalIgnoreCase));
+            var duplicate = config.Shortcuts.FirstOrDefault(s =>
+                !ReferenceEquals(s, existing) && string.Equals(s.Id, newId, StringComparison.OrdinalIgnoreCase));
+
+            var fallbackLabel = Path.GetFileName(targetFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            var label = !string.IsNullOrWhiteSpace(body.Name)
+                ? body.Name.Trim()
+                : existing?.Label
+                  ?? ProjectFavicons.GetCustomName(oldFolder)
+                  ?? (string.IsNullOrWhiteSpace(fallbackLabel) ? targetFolder : fallbackLabel);
+            if (label.Length > 48) label = label[..48].Trim();
+
+            if (duplicate is not null)
+            {
+                duplicate.Cwd = targetFolder;
+                duplicate.Args = $"\"{targetFolder}\"";
+                if (!string.IsNullOrWhiteSpace(body.Name)) duplicate.Label = label;
+                if (existing is not null) config.Shortcuts.Remove(existing);
+            }
+            else if (existing is not null)
+            {
+                existing.Id = newId;
+                existing.Cwd = targetFolder;
+                existing.Args = $"\"{targetFolder}\"";
+                if (!string.IsNullOrWhiteSpace(body.Name)) existing.Label = label;
+            }
+            else
+            {
+                var exe = isCodex ? CodexProjects.FindCodexExecutable(config) : AntigravityProjects.FindIdeExecutable(config);
+                config.Shortcuts.Add(new Shortcut
+                {
+                    Id = newId,
+                    Label = label,
+                    Icon = isCodex ? "◎" : "✦",
+                    Color = isCodex ? "#1f2937" : "#1d3557",
+                    Cmd = exe ?? (isCodex ? "chatgpt-desktop.exe" : "Antigravity IDE.exe"),
+                    Args = $"\"{targetFolder}\"",
+                    Cwd = targetFolder,
+                });
+            }
+
+            if (cfg.Save(JsonSerializer.Serialize(config, ConfigStore.WriteOpts)) is { } saveErr)
+                return Results.Json(new { error = saveErr }, statusCode: 409);
+
+            ProjectFavicons.MoveOverride(oldFolder, targetFolder);
+        }
+    }
+
+    var (status, result) = ProjectFavicons.ApplyEdit(targetFolder, body);
+    if (status == 200)
+    {
+        push.Emit("refresh");
+        var updatedFav = ProjectFavicons.Read(targetFolder);
+        var defaultName = Path.GetFileName(targetFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var name = ProjectFavicons.GetCustomName(targetFolder) ?? (string.IsNullOrWhiteSpace(defaultName) ? targetFolder : defaultName);
+        return Results.Json(new
+        {
+            ok = true,
+            id = effectiveId,
+            path = targetFolder,
+            pathChanged,
+            name,
+            iconRev = updatedFav?.Revision,
+        });
+    }
+    return Results.Json(result, statusCode: status);
+});
+
+app.MapPost("/api/shortcuts/project-remove", (string id, HttpRequest req, ConfigStore cfg, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var config = cfg.Get();
+    var folder = ResolveProjectFolderById(id, config);
+    if (folder is null) return Results.NotFound(new { error = "Project not found." });
+
+    ProjectFavicons.SetHidden(folder, true);
+
+    var removed = config.Shortcuts.RemoveAll(s =>
+        (s.Id.StartsWith(AntigravityProjects.IdPrefix, StringComparison.OrdinalIgnoreCase)
+         || s.Id.StartsWith(CodexProjects.IdPrefix, StringComparison.OrdinalIgnoreCase))
+        && (string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(AntigravityProjects.NormalizeFolderPath(s.Cwd), folder, StringComparison.OrdinalIgnoreCase)));
+    if (removed > 0)
+    {
+        var json = JsonSerializer.Serialize(config, ConfigStore.WriteOpts);
+        cfg.Save(json);
+    }
+
+    push.Emit("refresh");
+    return Results.Json(new { ok = true, id, hiddenCount = ProjectFavicons.HiddenCount() });
+});
+
+app.MapPost("/api/shortcuts/project-restore", (HttpRequest req, PushStore push) =>
+{
+    if (req.Headers["X-PhoneBox-Panel"] != "1") return Results.StatusCode(403);
+    var restored = ProjectFavicons.RestoreAllHidden();
+    if (restored > 0) push.Emit("refresh");
+    return Results.Json(new { ok = true, restored });
+});
+
 app.MapGet("/api/lan", (ConfigStore cfg) => Results.Json(new
 {
     configured = cfg.Get().Lan.Enabled,
